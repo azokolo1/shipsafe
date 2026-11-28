@@ -1,15 +1,27 @@
 name: oidc-check
 
+# Proves each GitHub Actions role can do its job and nothing else (ADR-0006).
+#   pull_request (this file changed): plan role only.
+#   workflow_dispatch on main: plan, release and deploy roles, plus the deploy role refused
+#     outside the platform environment. The deploy job waits for your approval.
+#   workflow_dispatch on any other branch: the release role must be refused.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - ".github/workflows/oidc-check.yml"
+      - ".github/scripts/iam-probe.sh"
 
 # Least privilege for the GitHub token itself
 permissions:
   contents: read
-  id-token: write   # required to request the OIDC token
+  id-token: write # required to request the OIDC token
+
+env:
+  STATE_BUCKET: shipsafe-tfstate-699281550756-eu-west-2
+  RELEASE_PARAMETER: /shipsafe/release/image-digest
+  # Well-formed but fake: passes the parameter's allowed_pattern, never a real image
+  PROBE_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 jobs:
   whoami:
@@ -30,8 +42,115 @@ jobs:
       - name: Prove the plan role cannot write Terraform state
         run: |
           echo "probe" > probe.txt
-          if aws s3 cp probe.txt s3://shipsafe-tfstate-699281550756-eu-west-2/bootstrap/probe.txt; then
+          if aws s3 cp probe.txt "s3://${STATE_BUCKET}/bootstrap/probe.txt"; then
             echo "UNEXPECTED: write to state bucket succeeded"
             exit 1
           fi
           echo "Expected: write to state bucket was denied (least privilege works)"
+
+  release-role:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assume the release role
+        id: assume
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_RELEASE_ROLE_ARN }}
+          role-session-name: gha-release-probe-${{ github.run_id }}
+          aws-region: eu-west-2
+          mask-aws-account-id: true
+          disable-retry: true # a refusal is expected here: fail at once, no backoff
+
+      - name: Off main, the release role must be refused
+        if: github.ref != 'refs/heads/main'
+        env:
+          OUTCOME: ${{ steps.assume.outcome }}
+        run: |
+          test "$OUTCOME" = "failure"
+          echo "refused as expected: release role from ${GITHUB_REF}"
+
+      - name: On main, the release role does its job and nothing else
+        if: github.ref == 'refs/heads/main'
+        env:
+          OUTCOME: ${{ steps.assume.outcome }}
+        run: |
+          test "$OUTCOME" = "success"
+          source .github/scripts/iam-probe.sh
+          aws sts get-caller-identity --query Arn --output text
+          echo "== its job"
+          expect_allowed aws ssm get-parameter --name "$RELEASE_PARAMETER"
+          expect_allowed aws ecr describe-images --repository-name shipsafe --max-items 1
+          echo "== not its job"
+          expect_denied aws ecs update-service --cluster shipsafe --service shipsafe-api --force-new-deployment
+          expect_denied aws ecs run-task --cluster shipsafe --task-definition shipsafe-migrate
+          expect_denied aws ecr batch-delete-image --repository-name shipsafe --image-ids imageTag=iam-probe-does-not-exist
+          expect_denied aws ssm put-parameter --name /shipsafe/iam-probe --value probe --type String
+          echo probe > probe.txt
+          expect_denied aws s3 cp probe.txt "s3://${STATE_BUCKET}/bootstrap/probe.txt"
+
+  deploy-role-needs-environment:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Assume the deploy role WITHOUT the platform environment
+        id: assume
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-deploy-noenv-${{ github.run_id }}
+          aws-region: eu-west-2
+          mask-aws-account-id: true
+          disable-retry: true # a refusal is expected here: fail at once, no backoff
+
+      - name: It must be refused
+        env:
+          OUTCOME: ${{ steps.assume.outcome }}
+        run: |
+          test "$OUTCOME" = "failure"
+          echo "refused as expected: deploy role outside the platform environment"
+
+  deploy-role:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # includes waiting for your approval
+    environment: platform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assume the deploy role (platform environment)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-deploy-probe-${{ github.run_id }}
+          aws-region: eu-west-2
+          mask-aws-account-id: true
+
+      - name: The deploy role does its job and nothing else
+        run: |
+          source .github/scripts/iam-probe.sh
+          aws sts get-caller-identity --query Arn --output text
+          echo "== its job"
+          expect_allowed aws ssm get-parameter --name "$RELEASE_PARAMETER"
+          expect_allowed aws ecs describe-clusters --clusters shipsafe
+          expect_allowed aws ecs describe-services --cluster shipsafe --services shipsafe-api
+          expect_allowed aws ecr describe-images --repository-name shipsafe --max-items 1
+          echo "== not its job"
+          # Without --overwrite: if this were allowed it would fail with ParameterAlreadyExists
+          # and change nothing, and expect_denied would still flag it.
+          expect_denied aws ssm put-parameter --name "$RELEASE_PARAMETER" --value "$PROBE_DIGEST" --type String
+          expect_denied aws ecr batch-delete-image --repository-name shipsafe --image-ids imageTag=iam-probe-does-not-exist
+          expect_denied aws ecs update-service --cluster default --service iam-probe --force-new-deployment
+          expect_denied aws ecs run-task --cluster shipsafe --task-definition shipsafe-api
+          echo probe > probe.txt
+          expect_denied aws s3 cp probe.txt "s3://${STATE_BUCKET}/bootstrap/probe.txt"

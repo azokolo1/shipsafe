@@ -17,3 +17,13 @@ output "gha_plan_role_arn" {
   description = "Role GitHub Actions assumes for terraform plan"
   value       = aws_iam_role.gha_plan.arn
 }
+
+output "gha_release_role_arn" {
+  description = "Role GitHub Actions assumes on main to push images and record the release"
+  value       = aws_iam_role.gha_release.arn
+}
+
+output "gha_deploy_role_arn" {
+  description = "Role GitHub Actions assumes in the platform environment to deploy"
+  value       = aws_iam_role.gha_deploy.arn
+}
