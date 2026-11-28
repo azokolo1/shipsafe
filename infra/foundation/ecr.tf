@@ -41,3 +41,18 @@ resource "aws_ecr_lifecycle_policy" "app" {
     ]
   })
 }
+
+# Registry-level scanning, AWS's current way to configure basic scanning. In M4C an image
+# pushed with only the repository's scan_on_push flag set was not scanned (scan status null).
+resource "aws_ecr_registry_scanning_configuration" "main" {
+  scan_type = "BASIC"
+
+  rule {
+    scan_frequency = "SCAN_ON_PUSH"
+
+    repository_filter {
+      filter      = var.ecr_repository_name
+      filter_type = "WILDCARD"
+    }
+  }
+}

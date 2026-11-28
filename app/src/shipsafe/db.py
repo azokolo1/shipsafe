@@ -6,6 +6,8 @@ with an IAM authentication token, generated from the ECS task role and valid for
 Local runs, CI and the migration task use a password instead.
 """
 
+import logging
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -13,6 +15,12 @@ import psycopg
 from psycopg_pool import ConnectionPool
 
 from shipsafe.config import Settings
+
+logger = logging.getLogger("shipsafe.db")
+
+# How long the pool keeps retrying a failed connection before giving up (psycopg_pool's
+# default is 300 s, with exponential backoff between attempts).
+RECONNECT_TIMEOUT_SECONDS = 60.0
 
 
 def password_provider(settings: Settings, rds_client: Any | None = None) -> Callable[[], str]:
@@ -65,17 +73,37 @@ def connect(settings: Settings, rds_client: Any | None = None) -> psycopg.Connec
     return psycopg.connect(**connect_kwargs(settings), password=password())
 
 
+def exit_on_reconnect_failure(pool: ConnectionPool) -> None:
+    """psycopg_pool calls this once it has given up reconnecting. In M4C a pool that had
+    given up stayed broken until the task was replaced by hand, so exit instead: ECS starts
+    a fresh task. os._exit because this runs on a pool thread, where sys.exit would only
+    end that thread."""
+    logger.critical(
+        "database pool could not reconnect; exiting so ECS replaces the task",
+        extra={"event": "db_pool_failed"},
+    )
+    os._exit(3)
+
+
 def build_pool(settings: Settings, rds_client: Any | None = None) -> ConnectionPool:
-    """Small pool for the API and worker. kwargs is a callable, so every new
-    connection gets a fresh token; connections are recycled within 10 minutes."""
+    """Small pool for the API and worker.
+
+    - min_size=0: no connection is opened at start-up. Services may start before the
+      migration task has created the shipsafe_app role (M4C); a lazy pool has nothing to
+      fail until a request or job actually needs the database.
+    - kwargs is a callable, so every new connection gets a fresh IAM token.
+    - Connections are recycled within 10 minutes; an unrecoverable pool exits the process.
+    """
     password = password_provider(settings, rds_client)
     base = connect_kwargs(settings)
     return ConnectionPool(
         kwargs=lambda: {**base, "password": password()},
-        min_size=1,
+        min_size=0,
         max_size=4,
         max_lifetime=600,
         timeout=5,
+        reconnect_timeout=RECONNECT_TIMEOUT_SECONDS,
+        reconnect_failed=exit_on_reconnect_failure,
         open=True,
         name=settings.service_name,
     )

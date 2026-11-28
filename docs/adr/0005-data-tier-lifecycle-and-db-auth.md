@@ -50,3 +50,9 @@ Consequences: data does not survive a session, and every session rebuilds the sc
 ## What production would do differently
 
 Multi-AZ, deletion protection, automated backups of 7+ days with point-in-time recovery, a final snapshot on delete, Performance Insights, and a parameter group reviewed for connection limits. All are deliberately off here, for cost and teardown speed.
+
+## Addendum (2026-11-28, after M4C)
+
+- **Pool start-up.** Services start during `terraform apply`, before the migration task has created `shipsafe_app`. The pool is now lazy (`min_size=0`), gives up after 60 s instead of 300 s, and then exits the process so ECS replaces the task. Trade-off: during a real database outage lasting over 60 s, tasks that need the database restart rather than wait; the API's `/healthz`, `/readyz` and `/version` do not need it.
+- **Measured costs of being ephemeral:** RDS creation 6m19s, deletion 1m44s; about $0.17 per one-hour session.
+- **Managed master secret:** deleted by RDS immediately with the instance; nothing to clean up.
