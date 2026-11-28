@@ -6,7 +6,10 @@ import uuid
 from typing import Any
 from uuid import UUID
 
+import psycopg
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, Field
 
 from shipsafe.config import Settings
@@ -15,6 +18,9 @@ from shipsafe.queue import JobQueue, build_queue
 from shipsafe.store import JobStore, build_store
 
 logger = logging.getLogger("shipsafe.api")
+
+# Seconds a client should wait before retrying when the database or queue is unavailable.
+RETRY_AFTER_SECONDS = "5"
 
 
 class JobRequest(BaseModel):
@@ -40,6 +46,25 @@ def create_app(
     job_store = store if store is not None else build_store(settings)
 
     app = FastAPI(title="ShipSafe API", version=settings.version)
+
+    @app.exception_handler(PoolTimeout)
+    @app.exception_handler(psycopg.OperationalError)
+    async def database_unavailable(request: Request, exc: Exception) -> JSONResponse:
+        """The database could not be reached in time. That is temporary and the client can
+        retry, so answer 503 with Retry-After rather than an unhandled 500 (seen in M4D)."""
+        logger.warning(
+            "database unavailable",
+            extra={
+                "event": "db_unavailable",
+                "path": request.url.path,
+                "error": type(exc).__name__,
+            },
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "database unavailable, retry shortly"},
+            headers={"Retry-After": RETRY_AFTER_SECONDS},
+        )
 
     @app.middleware("http")
     async def request_logging(request: Request, call_next):
@@ -81,7 +106,8 @@ def create_app(
 
     @app.get("/readyz")
     def readyz() -> dict[str, str]:
-        """Readiness: safe to receive traffic. Dependency checks are added in M4."""
+        """Readiness: deliberately shallow. A database check here would turn a database
+        outage into every task failing its health check and being replaced (ADR-0005)."""
         return {"status": "ready", "version": settings.version}
 
     @app.get("/version")
@@ -99,7 +125,11 @@ def create_app(
         except Exception as exc:
             job_store.fail(job_id, f"enqueue failed: {type(exc).__name__}")
             logger.exception("enqueue failed", extra={"job_id": job_id, "event": "enqueue_failed"})
-            raise HTTPException(status_code=503, detail="job could not be queued") from exc
+            raise HTTPException(
+                status_code=503,
+                detail="job could not be queued",
+                headers={"Retry-After": RETRY_AFTER_SECONDS},
+            ) from exc
         logger.info("job queued", extra={"job_id": job_id, "event": "job_queued"})
         return JobAccepted(job_id=job_id)
 

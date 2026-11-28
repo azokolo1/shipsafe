@@ -74,6 +74,8 @@ def test_pool_is_lazy_and_exits_when_it_gives_up(monkeypatch):
     rds = FakeRds()
     db.build_pool(settings(), rds_client=rds)
     assert captured["min_size"] == 0  # nothing to fail before migrations have run
+    # A request must be able to outlast one slow connection attempt plus a retry.
+    assert captured["timeout"] > 2 * db.CONNECT_TIMEOUT_SECONDS
     assert captured["reconnect_timeout"] == db.RECONNECT_TIMEOUT_SECONDS
     assert captured["reconnect_failed"] is db.exit_on_reconnect_failure
     captured["kwargs"]()
