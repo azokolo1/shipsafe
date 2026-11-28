@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Build stage: install locked dependencies into a virtualenv ----
-FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1 AS builder
+FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.13.1@sha256:4a1f3666816dafadd20ceb71eac9a7d56d7ef30279f7d64048519ab901ada336 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -20,7 +20,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 
 # ---- Runtime stage: no uv, no source, no build tools ----
-FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1 AS runtime
+FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS runtime
+# TEMPORARY (2026-11-28): CVE-2026-124851 (HIGH). libzstd1 is fixed in 1.5.7+dfsg-1+deb13u1,
+# but python:3.12-slim (Debian 13.8) still ships 1.5.7+dfsg-1. Exact version on purpose: the build
+# fails if Debian replaces it. Remove this block once the base image includes the fix.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends --only-upgrade libzstd1=1.5.7+dfsg-1+deb13u1 \
+ && rm -rf /var/lib/apt/lists/*
 ARG APP_VERSION=dev
 LABEL org.opencontainers.image.title="shipsafe" \
       org.opencontainers.image.source="https://github.com/azokolo1/shipsafe" \
