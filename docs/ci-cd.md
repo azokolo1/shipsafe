@@ -1,6 +1,6 @@
 # CI/CD: how a change reaches `main`
 
-> Scope: M2 covers the CI gates only. Deployment (CD) to AWS arrives in M5.
+> Scope: the CI gates (M2) and the release job (M5B). Deploying a release (M5C) is a separate, approved step; see [ADR-0006](adr/0006-continuous-delivery.md).
 > ShipSafe is a portfolio project, not a commercial production workload.
 
 ## The rule
@@ -72,3 +72,43 @@ trivy image --severity HIGH,CRITICAL --ignore-unfixed shipsafe:local
 - Fix the cause. If a finding is a false positive or an accepted risk, suppress it **inline with a reason** (for example `#checkov:skip=ID:reason`); never loosen the gate.
 - There is no Trivy ignore file. Adding one requires an ADR with an expiry date.
 - `--admin` merges are not available: the ruleset has no bypass actors.
+
+## Release (M5B)
+
+On every push to `main`, once `ci-ok` has passed, the `release` job turns the commit into a verified, recorded image. It doesn't deploy: that's a separate job in the approved `platform` environment (M5C).
+
+```mermaid
+flowchart LR
+  ok{ci-ok green on main} --> rel[release job<br/>role: shipsafe-gha-release]
+  rel --> b[build<br/>tag = short SHA]
+  b --> g[Trivy gate]
+  g --> s[SBOM<br/>CycloneDX]
+  s --> p[push to ECR<br/>one image manifest]
+  p --> a[attest provenance + SBOM<br/>Sigstore, stored by GitHub]
+  a --> v[gh attestation verify<br/>this repo, ci.yml, main, this commit]
+  v --> r[(SSM /shipsafe/release/image-digest)]
+```
+
+| Step | Fails when |
+|---|---|
+| Already released? | ECR returns anything but the image or `ImageNotFoundException` |
+| Build, Trivy gate | the image doesn't build; CRITICAL or fixable HIGH finding (same policy as the PR gate) |
+| Push | ECR stored something other than a single image manifest |
+| Attest | Sigstore or GitHub attestation storage fails |
+| Verify | no provenance or SBOM attestation signed by this repository's `ci.yml`, from `main`, for this commit, on a GitHub-hosted runner |
+| Record | only reached after verification, so the parameter never points at an unverified image |
+
+Properties:
+
+- **Immutable tags.** A re-run of the same commit doesn't rebuild. It re-verifies the image already in ECR and records it. Attesting an image the current run didn't build would be a false provenance claim.
+- **Runs on `main` queue rather than cancel.** Cancelling a run mid-release could leave an image pushed but not attested or recorded. PR runs still cancel superseded ones.
+- **Least privilege.** The release role can push to the `shipsafe` repository and write one parameter; it can't touch ECS, delete images or read Terraform state (`oidc-check` proves it).
+- **Attestations stay out of ECR** (`push-to-registry` is off), so the repository holds plain image manifests, which avoids the M3 image-index problem.
+
+Verify any release yourself (Docker logged in to ECR):
+
+```bash
+TAG=$(git rev-parse --short=7 origin/main)
+gh attestation verify "oci://699281550756.dkr.ecr.eu-west-2.amazonaws.com/shipsafe:${TAG}" \
+  --repo azokolo1/shipsafe --signer-workflow azokolo1/shipsafe/.github/workflows/ci.yml --source-ref refs/heads/main
+```

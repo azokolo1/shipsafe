@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# A new push to the same branch cancels the now-obsolete run
+# A new push to a PR branch cancels the now-obsolete run. On main, runs queue instead:
+# cancelling one mid-release could leave an image pushed but not attested or recorded.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   TERRAFORM_VERSION: "1.16.5"
@@ -160,14 +161,7 @@ jobs:
         if: always()
         run: docker logs smoke || true
       - name: Install Trivy (checksum verified)
-        run: |
-          cd "$RUNNER_TEMP"
-          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
-          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_checksums.txt"
-          sha256sum --ignore-missing -c "trivy_${TRIVY_VERSION}_checksums.txt"
-          mkdir -p bin && tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -C bin trivy
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        run: bash .github/scripts/install-trivy.sh
       - name: Gate - fail on CRITICAL or fixable HIGH
         run: |
           trivy image --no-progress --severity HIGH,CRITICAL \
@@ -196,3 +190,151 @@ jobs:
         run: |
           echo '${{ toJSON(needs) }}'
           test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "false"
+
+  # ---------------------------------------------------------------------------
+  # Release (ADR-0006): main only, after every gate has passed. Builds, scans, pushes,
+  # attests and records the image. Deploying it is a separate, approved step (M5C).
+  # ---------------------------------------------------------------------------
+  release:
+    name: release / build, push, attest
+    needs: ci-ok
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write     # OIDC: the AWS release role, and the Sigstore signing certificate
+      attestations: write # store the provenance and SBOM attestations
+    env:
+      REGISTRY: 699281550756.dkr.ecr.eu-west-2.amazonaws.com
+      REPOSITORY: shipsafe
+      RELEASE_PARAMETER: /shipsafe/release/image-digest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Release tag = short commit SHA
+        run: |
+          echo "TAG=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "IMAGE=${REGISTRY}/${REPOSITORY}:${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Assume the release role (OIDC, main only)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_RELEASE_ROLE_ARN }}
+          role-session-name: gha-release-${{ github.run_id }}
+          aws-region: eu-west-2
+          mask-aws-account-id: false # the registry host contains the account ID
+
+      - name: Log in to ECR
+        run: aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+
+      # Tags are immutable. If this commit was already pushed (a re-run), don't rebuild:
+      # re-verify what is there and record it. Attesting an image this run didn't build
+      # would be a false provenance claim.
+      - name: Already released?
+        id: existing
+        run: |
+          set +e
+          out=$(aws ecr describe-images --repository-name "$REPOSITORY" --image-ids imageTag="$TAG" \
+            --query 'imageDetails[0].imageDigest' --output text 2>&1)
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "DIGEST=$out" >> "$GITHUB_ENV"
+            echo "::notice::$TAG is already in ECR ($out): verifying it instead of rebuilding"
+          elif grep -q ImageNotFoundException <<<"$out"; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out"
+            exit 1
+          fi
+
+      - name: Build (one image manifest; BuildKit attestations off, see M3)
+        if: steps.existing.outputs.found == 'false'
+        run: docker build --provenance=false --sbom=false --build-arg "APP_VERSION=${TAG}" -t "$IMAGE" app
+
+      - name: Install Trivy (checksum verified)
+        if: steps.existing.outputs.found == 'false'
+        run: bash .github/scripts/install-trivy.sh
+
+      - name: Gate - fail on CRITICAL or fixable HIGH (same policy as the PR gate)
+        if: steps.existing.outputs.found == 'false'
+        run: trivy image --no-progress --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"
+
+      - name: SBOM (CycloneDX)
+        if: steps.existing.outputs.found == 'false'
+        run: |
+          trivy image --no-progress --format cyclonedx --output sbom.cdx.json "$IMAGE"
+          echo "components: $(jq '.components | length' sbom.cdx.json)"
+
+      - name: Push
+        if: steps.existing.outputs.found == 'false'
+        run: |
+          docker push "$IMAGE"
+          read -r digest mediatype < <(aws ecr describe-images --repository-name "$REPOSITORY" \
+            --image-ids imageTag="$TAG" \
+            --query 'imageDetails[0].[imageDigest,imageManifestMediaType]' --output text)
+          echo "pushed $IMAGE -> $digest ($mediatype)"
+          # ECS and the attestations refer to one image manifest, not an index
+          case "$mediatype" in
+            *manifest.v1+json|*manifest.v2+json) ;;
+            *) echo "::error::unexpected manifest type: $mediatype"; exit 1 ;;
+          esac
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+
+      - name: Attest build provenance (SLSA, Sigstore-signed, stored by GitHub)
+        if: steps.existing.outputs.found == 'false'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}
+          subject-digest: ${{ env.DIGEST }}
+
+      - name: Attest SBOM
+        if: steps.existing.outputs.found == 'false'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: sbom.cdx.json
+
+      # The same check the deploy job will make: signed by this repository's ci.yml,
+      # from main, at this exact commit, on a GitHub-hosted runner.
+      - name: Verify the attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for type in https://slsa.dev/provenance/v1 https://cyclonedx.org/bom; do
+            gh attestation verify "oci://${REGISTRY}/${REPOSITORY}@${DIGEST}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/ci.yml" \
+              --source-ref refs/heads/main \
+              --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners \
+              --predicate-type "$type" > /dev/null
+            echo "verified: $type"
+          done
+
+      - name: Record the release (only after verification)
+        run: |
+          aws ssm put-parameter --name "$RELEASE_PARAMETER" --value "$DIGEST" --type String --overwrite \
+            --query Version --output text | xargs -I{} echo "release parameter now at version {}"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Released \`${TAG}\`"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Image | \`${REGISTRY}/${REPOSITORY}:${TAG}\` |"
+            echo "| Digest | \`${DIGEST}\` |"
+            echo "| Recorded in | \`${RELEASE_PARAMETER}\` |"
+            echo "| Deployed | not by this job: deploy is a separate, approved step |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of ECR
+        if: always()
+        run: docker logout "$REGISTRY" || true
