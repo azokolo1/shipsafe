@@ -79,6 +79,12 @@ resource "aws_ecs_service" "worker" {
   enable_execute_command = false
   propagate_tags         = "SERVICE"
   wait_for_steady_state  = true
+
+  # After the first apply, the deploy job (ADR-0006) rolls new task-definition revisions.
+  # Terraform must not roll them back to the revision it last applied.
+  lifecycle {
+    ignore_changes = [task_definition]
+  }
 }
 
 # --- Migration task (run on demand with aws ecs run-task) ----------------------

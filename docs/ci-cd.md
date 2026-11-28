@@ -112,3 +112,20 @@ TAG=$(git rev-parse --short=7 origin/main)
 gh attestation verify "oci://699281550756.dkr.ecr.eu-west-2.amazonaws.com/shipsafe:${TAG}" \
   --repo azokolo1/shipsafe --signer-workflow azokolo1/shipsafe/.github/workflows/ci.yml --source-ref refs/heads/main
 ```
+
+## Deploy (M5C)
+
+```mermaid
+flowchart LR
+  rel[release] --> gate{deploy-gate<br/>plan role, read-only}
+  gate -->|platform down| rec[recorded, not deployed]
+  gate -->|up: attestations verified| appr[/approval: platform environment/]
+  appr --> dep[deploy job<br/>role: shipsafe-gha-deploy]
+  dep --> m[migration task<br/>must exit 0]
+  m --> roll[new revisions: API + worker<br/>wait until stable]
+  roll --> chk{new revision PRIMARY<br/>and COMPLETED?}
+  chk -->|no: circuit breaker rolled back| fail[job fails]
+  chk -->|yes| smoke[smoke: /version x10, echo job]
+```
+
+Details and the reasons are in [ADR-0006](adr/0006-continuous-delivery.md); the session procedure is in the [runbook](runbooks/platform-session.md).

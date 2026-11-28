@@ -16,10 +16,13 @@ aws sso login --profile shipsafe-admin
 export AWS_PROFILE=shipsafe-admin
 aws sts get-caller-identity --query Account --output text      # 699281550756
 
-# The tag in infra/platform/terraform.tfvars must exist in ECR and contain the current app code
-grep image_tag infra/platform/terraform.tfvars
-aws ecr describe-images --repository-name shipsafe --query 'imageDetails[].imageTags[]' --output text
+# The platform starts on the latest release (ADR-0006): the digest the release job recorded
+DIGEST=$(aws ssm get-parameter --name /shipsafe/release/image-digest --query Parameter.Value --output text)
+aws ecr describe-images --repository-name shipsafe --image-ids imageDigest="$DIGEST" \
+  --query 'imageDetails[0].{tags:imageTags,pushed:imagePushedAt}'
 ```
+
+`terraform.tfvars` no longer has an `image_tag` (M5C). If an old copy still does, delete that line; Terraform only warns about it.
 
 ### Scan result for a newly pushed image
 
@@ -39,7 +42,7 @@ Allow 60-90 minutes, including the destroy. Do not start a session you cannot fi
 
 ```bash
 cd ~/shipsafe/infra/platform
-rm -f platform.tfplan && terraform plan -out=platform.tfplan -no-color | grep -E '^Plan:'   # 66 to add on an empty stack
+rm -f platform.tfplan && terraform plan -out=platform.tfplan -no-color | grep -E '^Plan:'   # 68 to add on an empty stack
 date +%T; START=$(date +%s)
 terraform apply platform.tfplan 2>&1 | tee ~/session-apply.log | grep -E 'Creation complete after [0-9]+m|Apply complete|Error'
 echo "apply took $(( $(date +%s) - START ))s"
@@ -61,6 +64,12 @@ aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$MTASK"
 aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$MTASK" --query 'tasks[0].containers[0].exitCode'   # 0
 aws logs tail /ecs/shipsafe/migrate --since 10m --format short
 ```
+
+## Deploying during a session (M5C)
+
+Merge to `main` as usual. After the `release` job, `deploy-gate` sees the platform is up and the `deploy` job waits for your approval: **Actions → the run → Review deployments → platform → Approve and deploy**. It migrates, rolls both services and smoke-tests. Start the traffic log first if you want evidence of zero downtime.
+
+While a deploy waits for approval, later runs on `main` queue behind it. Approve or reject it promptly. Merges while the platform is down are released and recorded, not deployed: the next apply starts on them.
 
 ## Verify
 
@@ -105,7 +114,7 @@ Summarise with `wc -l < ~/traffic.log`, `grep -cE ' 200$' ~/traffic.log` and `gr
 
 ```bash
 cd ~/shipsafe/infra/platform
-terraform plan -destroy -out=destroy.tfplan -no-color | grep -E '^Plan:'    # 66 to destroy
+terraform plan -destroy -out=destroy.tfplan -no-color | grep -E '^Plan:'    # 68 to destroy
 date +%T; START=$(date +%s)
 terraform apply destroy.tfplan 2>&1 | tee ~/session-destroy.log | grep -E 'Destruction complete after [0-9]+m|Apply complete|Error'
 echo "destroy took $(( $(date +%s) - START ))s"
@@ -113,9 +122,21 @@ terraform state list | wc -l                                                # 0
 cd ../..
 ```
 
-A saved destroy plan reports `Apply complete! ... 66 destroyed`, not `Destroy complete`.
+A saved destroy plan reports `Apply complete! ... 68 destroyed`, not `Destroy complete`.
 
-### Leftover checks: all must print `[]` (SQS may print `null`)
+### Deregister the revisions the deploy job registered
+
+Terraform deregisters only the task-definition revisions it created. Revisions registered by the deploy job stay `ACTIVE` until deregistered (they cost nothing, but they are leftovers):
+
+```bash
+for f in shipsafe-api shipsafe-worker shipsafe-migrate; do
+  for td in $(aws ecs list-task-definitions --family-prefix "$f" --status ACTIVE --query 'taskDefinitionArns[]' --output text); do
+    aws ecs deregister-task-definition --task-definition "$td" --query 'taskDefinition.[family,revision,status]' --output text
+  done
+done
+```
+
+### Leftover checks: all 13 must print `[]` (SQS may print `null`)
 
 ```bash
 aws ec2 describe-vpcs --filters Name=tag:Project,Values=shipsafe --query 'Vpcs[].VpcId'
@@ -129,6 +150,8 @@ aws rds describe-db-subnet-groups --query 'DBSubnetGroups[?DBSubnetGroupName==`s
 aws rds describe-db-parameter-groups --query 'DBParameterGroups[?starts_with(DBParameterGroupName, `shipsafe`)].DBParameterGroupName'
 aws sqs list-queues --queue-name-prefix shipsafe --query 'QueueUrls'
 aws secretsmanager list-secrets --include-planned-deletion --query 'SecretList[?starts_with(Name, `rds!db`)].Name'
+aws ecs list-task-definitions --family-prefix shipsafe --status ACTIVE --query 'taskDefinitionArns'
+aws ssm get-parameters-by-path --path /shipsafe/platform --query 'Parameters[].Name'
 ```
 
 The session is not over until they do. (In M4C, RDS deleted its managed master secret immediately with the instance.)
