@@ -5,8 +5,8 @@
 #   1. still up, and DIGEST is still the recorded release
 #   2. migration: new revision of shipsafe-migrate, run it, require exit code 0
 #   3. roll API and worker to new revisions; wait until stable
-#   4. require that the new revisions are PRIMARY and COMPLETED (a circuit-breaker
-#      rollback also ends "stable", on the old revision)
+#   4. wait until the new revisions are PRIMARY and COMPLETED (a circuit-breaker
+#      rollback also ends "stable", on the old revision; FAILED fails at once)
 #   5. smoke test the public endpoint
 #
 # Each new revision is the family's latest revision with only the image changed.
@@ -78,14 +78,24 @@ aws ecs wait services-stable --cluster "$CLUSTER" --services shipsafe-api shipsa
 echo "stable after $(( $(date +%s) - start ))s"
 
 step "4. new revisions in service?"
+# "services-stable" can return before rolloutState reaches COMPLETED: in M5C the worker
+# was still IN_PROGRESS when checked and COMPLETED shortly after. So wait for a verdict:
+# COMPLETED passes; FAILED, or any other revision as PRIMARY (a rollback), fails at once.
+ROLLOUT_WAIT_SECONDS=${ROLLOUT_WAIT_SECONDS:-300}
 for pair in "shipsafe-api=$api_td" "shipsafe-worker=$worker_td"; do
   svc=${pair%%=*}; want=${pair#*=}
-  # shellcheck disable=SC2016 # backticks are JMESPath literals, not shell
-  read -r got state < <(aws ecs describe-services --cluster "$CLUSTER" --services "$svc" \
-    --query 'services[0].deployments[?status==`PRIMARY`] | [0].[taskDefinition,rolloutState]' --output text)
-  echo "$svc: ${got##*/} $state"
-  [ "$got" = "$want" ] || fail "$svc is running ${got##*/}, not ${want##*/}: the circuit breaker rolled back"
-  [ "$state" = "COMPLETED" ] || fail "$svc rollout state is $state"
+  deadline=$(( $(date +%s) + ROLLOUT_WAIT_SECONDS ))
+  while :; do
+    # shellcheck disable=SC2016 # backticks are JMESPath literals, not shell
+    read -r got state < <(aws ecs describe-services --cluster "$CLUSTER" --services "$svc" \
+      --query 'services[0].deployments[?status==`PRIMARY`] | [0].[taskDefinition,rolloutState]' --output text) || true
+    echo "$svc: ${got##*/} $state"
+    [ "$got" = "$want" ] || fail "$svc is running ${got##*/}, not ${want##*/}: the circuit breaker rolled back"
+    [ "$state" = "COMPLETED" ] && break
+    [ "$state" = "FAILED" ] && fail "$svc rollout FAILED"
+    [ "$(date +%s)" -lt "$deadline" ] || fail "$svc rollout still $state after ${ROLLOUT_WAIT_SECONDS}s"
+    sleep 10
+  done
 done
 
 step "5. smoke test"
