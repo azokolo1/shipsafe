@@ -4,7 +4,7 @@
 
 **Cost:** about $0.17/hour while up: NAT gateway, ALB, RDS `db.t4g.micro`, 3 Fargate tasks (2 API, 1 worker), 3 public IPv4 addresses. The ALB, NAT gateway and RDS bill per **started** hour, so batch work into one session.
 
-**Measured timings (M4C, 2026-11-28):** apply 7m09s on an empty stack, of which RDS creation 6m19s; migration task about 20 s; RDS deletion 1m44s; ECS API service deletion 3m18s (connection draining).
+**Measured timings (M4C and M4D, 2026-11-28):** apply 7m09s / 7m14s on an empty stack, of which RDS creation 6m19s / 6m22s; migration task about 20 s; destroy 4m39s in M4D (RDS 1m53s, ECS API service 2m38s, connection draining).
 
 **Time box:** note the time when apply starts. At 50 minutes, start **Down** unless you will finish within 10 minutes.
 
@@ -20,6 +20,18 @@ aws sts get-caller-identity --query Account --output text      # 699281550756
 grep image_tag infra/platform/terraform.tfvars
 aws ecr describe-images --repository-name shipsafe --query 'imageDetails[].imageTags[]' --output text
 ```
+
+### Scan result for a newly pushed image
+
+Basic scanning runs on push (registry rule in `infra/foundation/ecr.tf`). It is asynchronous, so allow a minute after the push. AWS-native basic scanning leaves `imageScanStatus` **null** in `describe-images`; read the result from `describe-image-scan-findings`:
+
+```bash
+TAG=$(git rev-parse --short=7 HEAD)
+aws ecr describe-image-scan-findings --repository-name shipsafe --image-id imageTag="$TAG" \
+  --query '{status:imageScanStatus.status,counts:imageScanFindings.findingSeverityCounts}'
+```
+
+`ScanNotFoundException` straight after a push means the scan has not started yet: wait and retry.
 
 Allow 60-90 minutes, including the destroy. Do not start a session you cannot finish.
 
@@ -60,7 +72,20 @@ curl -sSI "http://shipsafe.regopsintelligence.com/" | head -1     # 301
 ID=$(curl -sS -X POST "$URL/jobs" -H 'content-type: application/json' \
   -d '{"payload":{"op":"echo","message":"session check"}}' | jq -r .job_id)
 sleep 5; curl -sS "$URL/jobs/$ID" | jq '{status, attempts}'       # done, 1
+
+# No service task should have been replaced, and no pool should have given up
+CLUSTER=$(terraform output -raw ecs_cluster_name)
+for s in shipsafe-api shipsafe-worker; do
+  printf '%s stopped tasks: %s\n' "$s" "$(aws ecs list-tasks --cluster "$CLUSTER" --service-name "$s" \
+    --desired-status STOPPED --query 'length(taskArns)' --output text)"
+done
+for g in $(terraform output -raw log_group_name) /ecs/shipsafe/worker; do
+  printf '%s db_pool_failed: %s\n' "$g" "$(aws logs filter-log-events --log-group-name "$g" \
+    --filter-pattern db_pool_failed --query 'length(events)' --output text)"
+done
 ```
+
+If `POST /jobs` returns 503 (`database unavailable, retry shortly`), retry after the `Retry-After` interval. A 503 is the API reporting a temporary database problem; it is not a failed deployment.
 
 ## Traffic log (for any test that changes running tasks)
 
@@ -115,6 +140,7 @@ The session is not over until they do. (In M4C, RDS deleted its managed master s
 | Plan fails on `data.aws_ecr_image.app` | The tag in `terraform.tfvars` was never pushed. Push it (build with `--provenance=false --sbom=false`) or use an existing tag. |
 | Apply waits on an ECS service for more than 10 minutes | Tasks are failing to start: `aws ecs describe-services --cluster shipsafe --services shipsafe-api shipsafe-worker --query 'services[].events[:3].message'` and the service's log group. Do not cancel Terraform. |
 | Migration task exit code is not 0 | Read `/ecs/shipsafe/migrate`. Do not send `/jobs` requests until it succeeds. |
+| `POST /jobs` returns 503 and the API logs `db_unavailable` | No database connection within 15 s. Retry once. If it persists, check the migration ran, the instance is `available`, and the API task role has `rds-db:connect`. |
 | A log shows `db_pool_failed` | A pool could not reach the database for 60 s and the process exited on purpose; ECS replaces the task. If it repeats, the database or the IAM sign-in is failing: check the migration ran and the task role has `rds-db:connect`. |
 | Destroy fails with `DependencyViolation` | Network interfaces are still being released. Run the destroy again; it is safe to repeat. |
 | `ExpiredToken` mid-session | `aws sso login --profile shipsafe-admin`, then rerun the same command. |

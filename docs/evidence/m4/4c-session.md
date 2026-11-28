@@ -37,3 +37,5 @@ Fixed in M4D:
 ## ECR scan
 
 The push of `13af04e` produced a plain OCI image manifest, but no scan appeared (`imageScanStatus: null`), although the repository's `scanOnPush` was `true`. A manual `start-image-scan` returned `LimitExceededException: scan quota per image exceeded`, which suggests a scan was triggered. The registry had no scanning rules. M4D adds a registry-level `SCAN_ON_PUSH` rule in `infra/foundation`; whether it changes the outcome is checked on the next push.
+
+**Resolved in M4D:** the image *was* scanned on push. AWS-native basic scanning does not populate `imageScanStatus` in `DescribeImages`; the result is only in `DescribeImageScanFindings`, which shows a completed scan for `13af04e`, pushed before the registry rule existed. See [4d-verification.md](4d-verification.md).

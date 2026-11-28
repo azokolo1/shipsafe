@@ -22,6 +22,15 @@ logger = logging.getLogger("shipsafe.db")
 # default is 300 s, with exponential backoff between attempts).
 RECONNECT_TIMEOUT_SECONDS = 60.0
 
+# libpq's limit for ONE connection attempt: TCP, TLS and the IAM sign-in together.
+CONNECT_TIMEOUT_SECONDS = 5
+
+# How long a request waits for a pooled connection. Longer than one connection attempt
+# plus the pool's first retry (backoff starts at about 1 s), so a single slow attempt does
+# not fail the request. In M4D both were 5 s, and the first request after a fresh RDS
+# instance failed when one attempt hit the limit.
+POOL_TIMEOUT_SECONDS = 15.0
+
 
 def password_provider(settings: Settings, rds_client: Any | None = None) -> Callable[[], str]:
     if settings.db_auth == "iam":
@@ -59,7 +68,7 @@ def connect_kwargs(settings: Settings) -> dict[str, Any]:
         "dbname": settings.db_name,
         "user": settings.db_user,
         "sslmode": settings.db_sslmode,
-        "connect_timeout": 5,
+        "connect_timeout": CONNECT_TIMEOUT_SECONDS,
         "application_name": settings.service_name,
     }
     if settings.db_sslrootcert:
@@ -101,7 +110,7 @@ def build_pool(settings: Settings, rds_client: Any | None = None) -> ConnectionP
         min_size=0,
         max_size=4,
         max_lifetime=600,
-        timeout=5,
+        timeout=POOL_TIMEOUT_SECONDS,
         reconnect_timeout=RECONNECT_TIMEOUT_SECONDS,
         reconnect_failed=exit_on_reconnect_failure,
         open=True,

@@ -56,3 +56,11 @@ Multi-AZ, deletion protection, automated backups of 7+ days with point-in-time r
 - **Pool start-up.** Services start during `terraform apply`, before the migration task has created `shipsafe_app`. The pool is now lazy (`min_size=0`), gives up after 60 s instead of 300 s, and then exits the process so ECS replaces the task. Trade-off: during a real database outage lasting over 60 s, tasks that need the database restart rather than wait; the API's `/healthz`, `/readyz` and `/version` do not need it.
 - **Measured costs of being ephemeral:** RDS creation 6m19s, deletion 1m44s; about $0.17 per one-hour session.
 - **Managed master secret:** deleted by RDS immediately with the instance; nothing to clean up.
+
+## Addendum (2026-11-28, after M4D verification)
+
+- **Lazy pool verified in AWS.** The services ran for about four minutes before the migration with no task replaced and no `db_pool_failed`.
+- **First-request failure.** The first `POST /jobs` on one API task returned an unhandled 500: libpq's `connect_timeout` (5 s, covering TCP, TLS and the IAM sign-in) expired, and the pool's request timeout was also 5 s, so there was no time for a retry. The same task served later requests normally. The root cause of the slow first attempt was not established; it was the task's first IAM sign-in to a new instance (the migration signs in with a password).
+- **Response:** the pool's request timeout is now 15 s (one slow attempt plus a retry), and the API maps `PoolTimeout` and `psycopg.OperationalError` to **503 with `Retry-After`**, so a temporary database problem is reported as temporary.
+- **Measured:** apply 7m14s (RDS 6m22s); destroy 4m39s (RDS 1m53s); platform up about 32 minutes.
+
