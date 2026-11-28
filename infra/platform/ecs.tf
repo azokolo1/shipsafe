@@ -33,11 +33,7 @@ resource "aws_ecs_task_definition" "api" {
 
       portMappings = [{ containerPort = var.container_port, protocol = "tcp" }]
 
-      environment = [
-        { name = "SERVICE_NAME", value = "${local.name}-api" },
-        { name = "QUEUE_BACKEND", value = "memory" },
-        { name = "LOG_LEVEL", value = "INFO" },
-      ]
+      environment = concat([{ name = "SERVICE_NAME", value = "${local.name}-api" }], local.app_environment)
 
       # Same hardening the CI smoke test proves: read-only root, no capabilities.
       readonlyRootFilesystem = true

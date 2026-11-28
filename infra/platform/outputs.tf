@@ -52,3 +52,33 @@ output "log_group_name" {
   description = "CloudWatch log group for the API."
   value       = aws_cloudwatch_log_group.api.name
 }
+
+output "jobs_queue_url" {
+  description = "SQS jobs queue URL."
+  value       = aws_sqs_queue.jobs.url
+}
+
+output "jobs_dlq_url" {
+  description = "SQS dead-letter queue URL."
+  value       = aws_sqs_queue.jobs_dlq.url
+}
+
+output "db_endpoint" {
+  description = "PostgreSQL endpoint (private)."
+  value       = aws_db_instance.main.address
+}
+
+output "worker_service_name" {
+  description = "ECS worker service name."
+  value       = aws_ecs_service.worker.name
+}
+
+output "migrate_task_definition" {
+  description = "Task definition for the one-off migration task (aws ecs run-task)."
+  value       = aws_ecs_task_definition.migrate.arn
+}
+
+output "migrate_security_group_id" {
+  description = "Security group for the migration task (aws ecs run-task)."
+  value       = aws_security_group.migrate.id
+}

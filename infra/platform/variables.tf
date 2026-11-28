@@ -68,3 +68,21 @@ variable "log_retention_days" {
   type        = number
   default     = 7
 }
+
+variable "db_instance_class" {
+  description = "RDS instance class (ADR-0005: smallest Graviton class, Single-AZ)."
+  type        = string
+  default     = "db.t4g.micro"
+}
+
+variable "db_engine_version" {
+  description = "PostgreSQL major version. RDS picks the current default minor."
+  type        = string
+  default     = "17"
+}
+
+variable "worker_desired_count" {
+  description = "Number of worker tasks consuming the job queue."
+  type        = number
+  default     = 1
+}
