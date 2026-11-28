@@ -76,3 +76,21 @@ The first attempt at steps 5 and 6 (20:09–20:13) failed on every AWS call with
 - Revisions created outside Terraform, deregistered: `shipsafe-api:7`, `shipsafe-api:8`, `shipsafe-worker:4`, `shipsafe-migrate:4`.
 
 ### Leftover checks (output appended verbatim)
+
+Run after the destroy and deregistration (VPC, NAT gateway, Elastic IP, ALB, ECS cluster, log groups, RDS instance, subnet group, parameter group, SQS queues, managed master secret, ACTIVE task definitions, platform SSM parameters):
+
+```
+[]
+[]
+[]
+[]
+[]
+[]
+[]
+[]
+[]
+null
+[]
+[]
+[]
+```
