@@ -63,4 +63,3 @@ Multi-AZ, deletion protection, automated backups of 7+ days with point-in-time r
 - **First-request failure.** The first `POST /jobs` on one API task returned an unhandled 500: libpq's `connect_timeout` (5 s, covering TCP, TLS and the IAM sign-in) expired, and the pool's request timeout was also 5 s, so there was no time for a retry. The same task served later requests normally. The root cause of the slow first attempt was not established; it was the task's first IAM sign-in to a new instance (the migration signs in with a password).
 - **Response:** the pool's request timeout is now 15 s (one slow attempt plus a retry), and the API maps `PoolTimeout` and `psycopg.OperationalError` to **503 with `Retry-After`**, so a temporary database problem is reported as temporary.
 - **Measured:** apply 7m14s (RDS 6m22s); destroy 4m39s (RDS 1m53s); platform up about 32 minutes.
-
