@@ -17,3 +17,8 @@ output "ecr_repository_url" {
   description = "ECR repository URL for the application image."
   value       = aws_ecr_repository.app.repository_url
 }
+
+output "release_parameter_name" {
+  description = "SSM parameter holding the digest of the latest released image."
+  value       = aws_ssm_parameter.release_image_digest.name
+}
