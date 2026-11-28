@@ -1,5 +1,6 @@
 import pytest
 
+import shipsafe.db as db
 from shipsafe.config import Settings
 from shipsafe.db import connect_kwargs, password_provider
 
@@ -60,3 +61,30 @@ def test_tls_is_verified_by_default():
 def test_host_is_required():
     with pytest.raises(ValueError, match="DB_HOST"):
         connect_kwargs(settings(db_host=None))
+
+
+def test_pool_is_lazy_and_exits_when_it_gives_up(monkeypatch):
+    captured: dict = {}
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(db, "ConnectionPool", FakePool)
+    rds = FakeRds()
+    db.build_pool(settings(), rds_client=rds)
+    assert captured["min_size"] == 0  # nothing to fail before migrations have run
+    assert captured["reconnect_timeout"] == db.RECONNECT_TIMEOUT_SECONDS
+    assert captured["reconnect_failed"] is db.exit_on_reconnect_failure
+    captured["kwargs"]()
+    captured["kwargs"]()
+    assert len(rds.calls) == 2  # a fresh IAM token for every new connection
+
+
+def test_exit_on_reconnect_failure_logs_and_exits(monkeypatch, caplog):
+    codes: list[int] = []
+    monkeypatch.setattr(db.os, "_exit", codes.append)
+    with caplog.at_level("CRITICAL", logger="shipsafe.db"):
+        db.exit_on_reconnect_failure(pool=None)
+    assert codes == [3]
+    assert any(getattr(r, "event", None) == "db_pool_failed" for r in caplog.records)
