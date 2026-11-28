@@ -205,6 +205,9 @@ jobs:
       contents: read
       id-token: write     # OIDC: the AWS release role, and the Sigstore signing certificate
       attestations: write # store the provenance and SBOM attestations
+    outputs:
+      tag: ${{ steps.record.outputs.tag }}
+      digest: ${{ steps.record.outputs.digest }}
     env:
       REGISTRY: 699281550756.dkr.ecr.eu-west-2.amazonaws.com
       REPOSITORY: shipsafe
@@ -318,7 +321,10 @@ jobs:
           done
 
       - name: Record the release (only after verification)
+        id: record
         run: |
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           aws ssm put-parameter --name "$RELEASE_PARAMETER" --value "$DIGEST" --type String --overwrite \
             --query Version --output text | xargs -I{} echo "release parameter now at version {}"
 
@@ -332,9 +338,103 @@ jobs:
             echo "| Image | \`${REGISTRY}/${REPOSITORY}:${TAG}\` |"
             echo "| Digest | \`${DIGEST}\` |"
             echo "| Recorded in | \`${RELEASE_PARAMETER}\` |"
-            echo "| Deployed | not by this job: deploy is a separate, approved step |"
+            echo "| Deployed | not by this job: see the deploy jobs |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Log out of ECR
         if: always()
         run: docker logout "$REGISTRY" || true
+
+  # ---------------------------------------------------------------------------
+  # Deploy (ADR-0006). The gate needs no approval: it checks, with the read-only plan
+  # role, whether the platform is up, and verifies the release's attestations again.
+  # Only if the platform is up does the deploy job ask for approval, so merges made
+  # while the platform is down don't leave runs waiting for a reviewer.
+  # ---------------------------------------------------------------------------
+  deploy-gate:
+    name: deploy / platform up? attestations?
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # OIDC: the read-only plan role
+    outputs:
+      platform-up: ${{ steps.status.outputs.up }}
+    env:
+      REGISTRY: 699281550756.dkr.ecr.eu-west-2.amazonaws.com
+      TAG: ${{ needs.release.outputs.tag }}
+      DIGEST: ${{ needs.release.outputs.digest }}
+    steps:
+      - name: Assume the plan role (read-only)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-session-name: gha-deploy-gate-${{ github.run_id }}
+          aws-region: eu-west-2
+          mask-aws-account-id: false
+
+      - name: Is the platform up?
+        id: status
+        run: |
+          status=$(aws ecs describe-clusters --clusters shipsafe --query 'clusters[0].status' --output text)
+          echo "cluster status: $status"
+          if [ "$status" = "ACTIVE" ]; then
+            echo "up=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "up=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Release \`${TAG}\` recorded, not deployed"
+              echo ""
+              echo "The platform is not running. The next session's \`terraform apply\` starts on this release."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Verify the release's attestations before asking for approval
+        if: steps.status.outputs.up == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          for type in https://slsa.dev/provenance/v1 https://cyclonedx.org/bom; do
+            gh attestation verify "oci://${REGISTRY}/shipsafe@${DIGEST}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/ci.yml" \
+              --source-ref refs/heads/main \
+              --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners \
+              --predicate-type "$type" > /dev/null
+            echo "verified: $type"
+          done
+          docker logout "$REGISTRY"
+
+  deploy:
+    name: deploy / migrate + roll out
+    needs: [release, deploy-gate]
+    if: needs.deploy-gate.outputs.platform-up == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment:
+      name: platform # your approval; the only way to obtain the deploy role
+      url: https://shipsafe.regopsintelligence.com/version
+    permissions:
+      contents: read
+      id-token: write # OIDC: the deploy role
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+      DIGEST: ${{ needs.release.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assume the deploy role (platform environment)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-deploy-${{ github.run_id }}
+          aws-region: eu-west-2
+          mask-aws-account-id: false
+
+      - name: Migrate, roll out, verify, smoke test
+        run: bash .github/scripts/deploy.sh

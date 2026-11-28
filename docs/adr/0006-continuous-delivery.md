@@ -72,3 +72,11 @@ The migration runs **before** the new revision rolls out, and a rollout keeps ol
 | M5B | release job: build, Trivy gate, push, attest, record the digest |
 | M5C | platform reads the release parameter and ignores `task_definition`; deploy job: verify attestation, migrate, roll out, smoke test; live verification including a circuit-breaker rollback |
 | M5D | close-out |
+
+## Addendum (M5C implementation)
+
+- **A gate before the approval.** `deploy-gate` uses the read-only plan role to check whether the `shipsafe` cluster is active and, if so, to verify the release's provenance and SBOM attestations again. Only then does the `deploy` job request approval. Without the gate, every merge made while the platform is down would leave a run waiting for a reviewer and block later runs on `main`.
+- **What the deploy job checks** (`.github/scripts/deploy.sh`): the cluster is active; the digest is still the recorded release; the migration exits 0 (otherwise nothing is rolled); after the rollout, each service's PRIMARY deployment is the new revision with `rolloutState` COMPLETED. A circuit-breaker rollback also ends "stable", on the old revision, so stability alone is not success. Finally `/version` returns the release tag on 10 of 10 requests and an echo job completes.
+- **Platform facts for the deploy role** come from two SSM parameters written by `infra/platform` (private subnets, migration security group), destroyed with it. The deploy role has no EC2 or state access.
+- **Terraform ignores `task_definition` on both services**, and reads the image from the release parameter; `image_tag` is gone from `terraform.tfvars`.
+- **Revisions registered by the deploy job outlive `terraform destroy`.** The session runbook deregisters them, and a leftover check confirms none remain `ACTIVE`.

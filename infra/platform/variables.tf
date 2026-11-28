@@ -46,11 +46,6 @@ variable "ecr_repository_name" {
   default     = "shipsafe"
 }
 
-variable "image_tag" {
-  description = "Image tag to deploy. Must already exist in ECR; it is resolved to an immutable digest at plan time."
-  type        = string
-}
-
 variable "desired_count" {
   description = "Number of API tasks. Two spreads the service across both AZs."
   type        = number

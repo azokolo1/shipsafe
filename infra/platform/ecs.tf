@@ -97,4 +97,10 @@ resource "aws_ecs_service" "api" {
 
   # The target group must be attached to a listener before ECS can register tasks.
   depends_on = [aws_lb_listener.https]
+
+  # After the first apply, the deploy job (ADR-0006) rolls new task-definition revisions.
+  # Terraform must not roll them back to the revision it last applied.
+  lifecycle {
+    ignore_changes = [task_definition]
+  }
 }

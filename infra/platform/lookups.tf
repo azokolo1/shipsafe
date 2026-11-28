@@ -19,9 +19,16 @@ data "aws_ecr_repository" "app" {
   name = var.ecr_repository_name
 }
 
-# Fails the plan if the tag was never pushed. Its digest is what ECS deploys, so a
-# task can never run a different image than the one that was scanned and reviewed.
+# The latest release (ADR-0006): written by the release job only after the image's
+# provenance and SBOM attestations verified. A fresh session starts on it, so
+# terraform.tfvars carries no image tag.
+data "aws_ssm_parameter" "release_image_digest" {
+  name = "/shipsafe/release/image-digest"
+}
+
+# Fails the plan if the recorded digest is not in ECR. This digest is what ECS runs,
+# so a task can never run a different image than the one that was released.
 data "aws_ecr_image" "app" {
   repository_name = data.aws_ecr_repository.app.name
-  image_tag       = var.image_tag
+  image_digest    = data.aws_ssm_parameter.release_image_digest.insecure_value
 }
