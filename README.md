@@ -9,7 +9,12 @@ A production-style AWS ECS Fargate delivery platform: secure CI/CD with GitHub O
 ## Status
 
 - [x] Architecture design
-- [ ] M1: Secure foundations (remote state, budgets, OIDC)
+- [x] M1: Secure foundations (remote state, budgets, OIDC)
+- [x] M2: Application, container and CI gates
+- [x] M3: Network, edge and ECS
+- [x] M4: Asynchronous jobs and an ephemeral data tier
+- [x] M5: Continuous delivery (two live checks carried into the next session; see below)
+- [ ] M6: Observability and SLOs
 
 ## M2: Application, container and CI gates
 
@@ -68,3 +73,42 @@ Evidence: [4c-session.md](docs/evidence/m4/4c-session.md), [4d-verification.md](
 1. **Services started before the schema existed.** In M4C the worker's connection pool failed authentication (the migration had not yet created the app's role), retried for 300 s, gave up and stayed broken until a forced redeployment. **Fix:** a lazy pool (`min_size=0`) that gives up after 60 s and exits so ECS replaces the task, plus a runbook that migrates straight after apply. **Verified in M4D:** the services ran about 4 minutes before the migration with no task replaced.
 2. **The first request after a fresh instance returned a 500.** One connection attempt hit libpq's 5 s `connect_timeout`, and the pool's request timeout was also 5 s, so there was no time for a retry. The pool recovered by itself, but the client saw an unhandled error. **Fix:** the pool waits 15 s, and the API maps database timeouts to **`503` with `Retry-After`**. Covered by unit tests; the live check is scheduled for the next session. Why that one attempt was slow was not established.
 3. **"Missing" ECR scans were a wrong check.** AWS-native basic scanning leaves `imageScanStatus` empty in `DescribeImages`; the results are in `DescribeImageScanFindings`, which showed every pushed image had been scanned on push.
+
+## Milestone 5: continuous delivery
+
+A merge to `main` now becomes a scanned, signed and recorded release automatically, and is deployed only after an approval. Design: [ADR-0006](docs/adr/0006-continuous-delivery.md); pipeline: [CI/CD](docs/ci-cd.md); evidence: [M5](docs/evidence/m5/).
+
+```mermaid
+flowchart LR
+  M[merge to main] --> G[CI gates<br/>ci-ok]
+  G --> R[release<br/>build, Trivy, SBOM, push,<br/>attest, verify, record]
+  R --> D{deploy-gate<br/>platform up?}
+  D -->|no| N[recorded, not deployed]
+  D -->|yes, attestations verified| A[/your approval/]
+  A --> X[deploy<br/>migrate, roll out,<br/>verify, smoke test]
+```
+
+### Design
+
+- **Three OIDC roles, each able to do one job.** `plan` is read-only. `release` can push to the `shipsafe` repository and write one SSM parameter, from `main` only. `deploy` can roll the two ShipSafe services and run only the migration task, and **only a job in the approved `platform` environment can assume it**. A compromised build step can publish an image but can't put it into service. `oidc-check` proves allowed and refused actions for every role.
+- **Supply chain.** Every release gets SLSA build provenance and a CycloneDX SBOM as Sigstore-signed GitHub attestations. The digest is recorded only after `gh attestation verify` checks repository, workflow, branch, commit and a GitHub-hosted runner, and the deploy gate verifies again before asking for approval.
+- **Release always, deploy only when the platform is up.** The platform is destroyed between sessions, so most merges are "recorded, not deployed", and the next `terraform apply` starts on them: no image tag in `terraform.tfvars`.
+- **CI rolls the services; Terraform builds the platform.** Terraform ignores `task_definition` on the services, so it never rolls back a CI deploy.
+- **Migrations run first and must be backwards-compatible** (expand, then contract), because old tasks keep serving against the new schema during a rollout.
+- **A rollback isn't a success.** After the rollout, the deploy job requires the new revision to be PRIMARY and COMPLETED: a circuit-breaker rollback also ends "stable", on the old revision.
+
+### What the live session showed (2026-11-28)
+
+| Measured | Result |
+|---|---|
+| Fresh apply | 68 resources in 9m34s, started on the latest release with no `tfvars` edit |
+| Pipeline deploy of a real merge | migration on a new revision, then API and worker rolled; **1,748 of 1,748 requests returned 200** during the rollout, with old and new versions serving side by side |
+| Deliberately broken API revision (container exits at once) | circuit breaker stopped it after 3 failed tasks and **rolled back automatically in 3m54s**; the old tasks kept serving (**336 of 336 logged requests returned 200**) |
+| Role scoping | the deploy role was refused `ecs:RunTask` for the API and worker families |
+| Teardown | 68 destroyed in 5m19s; pipeline-registered revisions deregistered; 13 leftover checks clean |
+
+### What went wrong, and what changed
+
+1. **The first pipeline deploy was marked failed although it succeeded.** The script checked the worker's rollout state once, immediately after ECS reported the service stable, and saw `IN_PROGRESS`; it became `COMPLETED` shortly after. **Fix:** wait up to 300 s for a verdict, failing at once on `FAILED` or a rollback. Tested against stubbed responses; the next live deploy confirms it.
+2. **Probes that proved nothing.** `run-task` refusal probes failed with `TaskDefinition not found` while the platform was down, before any IAM decision. They now run only while the platform is up, where they showed real refusals.
+3. **Not done yet:** the live check that a database restart produces `503` rather than `500` (M4D) ran out of session time. It's first on the list for the next session.
