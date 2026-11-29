@@ -1,3 +1,4 @@
+import psycopg
 import pytest
 
 import shipsafe.db as db
@@ -74,6 +75,7 @@ def test_pool_is_lazy_and_exits_when_it_gives_up(monkeypatch):
     rds = FakeRds()
     db.build_pool(settings(), rds_client=rds)
     assert captured["min_size"] == 0  # nothing to fail before migrations have run
+    assert captured["connection_class"] is db.TimedConnection
     # A request must be able to outlast one slow connection attempt plus a retry.
     assert captured["timeout"] > 2 * db.CONNECT_TIMEOUT_SECONDS
     assert captured["reconnect_timeout"] == db.RECONNECT_TIMEOUT_SECONDS
@@ -90,3 +92,39 @@ def test_exit_on_reconnect_failure_logs_and_exits(monkeypatch, caplog):
         db.exit_on_reconnect_failure(pool=None)
     assert codes == [3]
     assert any(getattr(r, "event", None) == "db_pool_failed" for r in caplog.records)
+
+
+def _events(caplog, name):
+    return [r for r in caplog.records if getattr(r, "event", None) == name]
+
+
+def test_timed_connection_logs_a_successful_attempt(monkeypatch, caplog):
+    sentinel = object()
+    monkeypatch.setattr(
+        psycopg.Connection, "connect", classmethod(lambda cls, conninfo="", **kw: sentinel)
+    )
+    with caplog.at_level("INFO", logger="shipsafe.db"):
+        assert db.TimedConnection.connect("host=x") is sentinel
+    [record] = _events(caplog, "db_connect")
+    assert record.outcome == "ok"
+    assert record.duration_ms >= 0
+
+
+def test_timed_connection_logs_a_failed_attempt_and_reraises(monkeypatch, caplog):
+    def fail(cls, conninfo="", **kw):
+        raise psycopg.OperationalError("connection timeout expired")
+
+    monkeypatch.setattr(psycopg.Connection, "connect", classmethod(fail))
+    with caplog.at_level("INFO", logger="shipsafe.db"), pytest.raises(psycopg.OperationalError):
+        db.TimedConnection.connect("host=x")
+    [record] = _events(caplog, "db_connect")
+    assert record.outcome == "error"
+    assert "connection timeout expired" in record.error
+
+
+def test_iam_token_generation_is_timed(caplog):
+    provider = password_provider(settings(), rds_client=FakeRds())
+    with caplog.at_level("INFO", logger="shipsafe.db"):
+        provider()
+    [record] = _events(caplog, "db_iam_token")
+    assert record.duration_ms >= 0

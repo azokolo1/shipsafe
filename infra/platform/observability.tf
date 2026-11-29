@@ -54,7 +54,10 @@ resource "aws_cloudwatch_log_metric_filter" "db_unavailable" {
   }
 }
 
-# --- Alarms: 10, all named shipsafe-*, all to the alert topic (and back to OK) --------
+# --- Alarms: 10, all named shipsafe-*, ALARM goes to the alert topic -----------------
+# No ok_actions: they also fire when a new alarm first gets data (INSUFFICIENT_DATA -> OK),
+# which sent 10 meaningless emails at every apply in M6C. Recovery (ALARM -> OK) emails
+# come from an EventBridge rule in infra/bootstrap instead.
 
 resource "aws_cloudwatch_metric_alarm" "alb_target_5xx" {
   alarm_name          = "${local.name}-alb-target-5xx"
@@ -69,7 +72,6 @@ resource "aws_cloudwatch_metric_alarm" "alb_target_5xx" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "alb_p95_latency" {
@@ -85,7 +87,6 @@ resource "aws_cloudwatch_metric_alarm" "alb_p95_latency" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "healthy_targets" {
@@ -101,7 +102,6 @@ resource "aws_cloudwatch_metric_alarm" "healthy_targets" {
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
@@ -117,7 +117,6 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "jobs_oldest_message_age" {
@@ -133,7 +132,6 @@ resource "aws_cloudwatch_metric_alarm" "jobs_oldest_message_age" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "db_pool_failed" {
@@ -148,7 +146,6 @@ resource "aws_cloudwatch_metric_alarm" "db_pool_failed" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 
   depends_on = [aws_cloudwatch_log_metric_filter.db_pool_failed]
 }
@@ -165,7 +162,6 @@ resource "aws_cloudwatch_metric_alarm" "db_unavailable" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 
   depends_on = [aws_cloudwatch_log_metric_filter.db_unavailable]
 }
@@ -183,7 +179,6 @@ resource "aws_cloudwatch_metric_alarm" "rds_cpu" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "rds_free_storage" {
@@ -199,7 +194,6 @@ resource "aws_cloudwatch_metric_alarm" "rds_free_storage" {
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 }
 
 # Metric math: the share of requests that ended in a 5xx, over 5 minutes, ignored below
@@ -212,7 +206,6 @@ resource "aws_cloudwatch_metric_alarm" "slo_fast_burn" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
-  ok_actions          = local.alarm_actions
 
   metric_query {
     id          = "error_pct"

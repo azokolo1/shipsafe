@@ -104,7 +104,11 @@ for i in $(seq 1 10); do
   [ "$v" = "$TAG" ] || fail "/version returned '$v' on request $i, expected $TAG"
 done
 echo "/version = $TAG on 10 of 10 requests"
-job=$(curl -fsS -m 10 -X POST "$URL/jobs" -H 'content-type: application/json' \
+# The first request on a new task can wait for its first database connection, up to the
+# pool's 25 s (M6C: 14.9 s, which outlasted the old 10 s here). Allow longer, retry once.
+# (A retry after a client-side timeout may create a second echo job: harmless here.)
+job=$(curl -fsS -m 40 --retry 1 --retry-all-errors -X POST "$URL/jobs" \
+  -H 'content-type: application/json' \
   -d "{\"payload\":{\"op\":\"echo\",\"message\":\"deploy $TAG\"}}" | jq -r .job_id)
 for i in $(seq 1 15); do
   s=$(curl -fsS -m 5 "$URL/jobs/$job" | jq -r .status)

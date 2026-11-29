@@ -41,6 +41,24 @@ data "aws_iam_policy_document" "alerts_topic" {
   }
 
   statement {
+    sid       = "AlarmRecoveriesFromEventBridge"
+    effect    = "Allow"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alerts.arn]
+
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:SourceArn"
+      values   = [aws_cloudwatch_event_rule.alarm_recovered.arn]
+    }
+  }
+
+  statement {
     sid       = "CostAnomalyAlerts"
     effect    = "Allow"
     actions   = ["sns:Publish"]
@@ -95,4 +113,35 @@ resource "aws_ce_anomaly_subscription" "alerts" {
   }
 
   depends_on = [aws_sns_topic_policy.alerts]
+}
+
+# Recovery emails only for real recoveries. CloudWatch alarm ok_actions also fire when a
+# new alarm first gets data (INSUFFICIENT_DATA -> OK): in M6C that was 10 emails per apply.
+# This rule matches ALARM -> OK only, for any shipsafe-* alarm, including future ones.
+resource "aws_cloudwatch_event_rule" "alarm_recovered" {
+  name        = "shipsafe-alarm-recovered"
+  description = "A ShipSafe CloudWatch alarm went from ALARM back to OK."
+
+  event_pattern = jsonencode({
+    source        = ["aws.cloudwatch"]
+    "detail-type" = ["CloudWatch Alarm State Change"]
+    detail = {
+      alarmName     = [{ prefix = "shipsafe-" }]
+      state         = { value = ["OK"] }
+      previousState = { value = ["ALARM"] }
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "alarm_recovered_email" {
+  rule = aws_cloudwatch_event_rule.alarm_recovered.name
+  arn  = aws_sns_topic.alerts.arn
+
+  input_transformer {
+    input_paths = {
+      alarm = "$.detail.alarmName"
+      time  = "$.time"
+    }
+    input_template = "\"RECOVERED: CloudWatch alarm <alarm> went from ALARM back to OK at <time> (UTC).\""
+  }
 }

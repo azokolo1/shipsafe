@@ -18,6 +18,7 @@ _EXTRA_FIELDS = (
     "error",
     "migration",
     "count",
+    "outcome",
 )
 
 
