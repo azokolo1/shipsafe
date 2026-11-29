@@ -71,3 +71,11 @@ FastAPI ships OpenTelemetry hooks, but ShipSafe configures no trace exporter. Me
 - Expected extra cost: effectively $0. Everything ephemeral exists for about an hour per session; everything persistent is free.
 - One manual step: confirming the SNS email subscription.
 - Alarm thresholds are first guesses. M6C deliberately triggers alarms to check they fire, and that they don't fire on a healthy platform.
+
+## Addendum (M6B implementation)
+
+- **SLO alarm: one 5-minute window, not 5 minutes and 1 hour.** The platform is up for about an hour, so a 1-hour long window would rarely complete. The alarm fires when 7.2% or more of requests fail over 5 minutes (0.5% budget × 14.4), and ignores windows with fewer than 20 requests. This catches a fast burn; it can't tell a short spike from a sustained one the way a two-window alarm would.
+- **Alarm metrics: 12, not 10.** CloudWatch counts each metric in a metric-math alarm, and the SLO alarm uses three. The two beyond the free tier cost $0.10 per alarm metric-month, billed by the hour: fractions of a penny per session.
+- **Custom metrics: 2** (`ShipSafe/DbPoolFailed`, `ShipSafe/DbUnavailable`), from log metric filters on the JSON events the app already writes. Inside the free tier.
+- **Post-deploy alarm check** (`deploy-verify`) uses the read-only plan role, after a 4-minute settle period, and also fails if fewer than 10 ShipSafe alarms exist: an empty list must not count as "quiet".
+- Platform resources: 68 → 82 (3 metric filters, 10 alarms, 1 dashboard). Leftover checks: 13 → 15.

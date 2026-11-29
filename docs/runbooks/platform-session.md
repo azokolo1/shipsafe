@@ -42,7 +42,7 @@ Allow 60-90 minutes, including the destroy. Do not start a session you cannot fi
 
 ```bash
 cd ~/shipsafe/infra/platform
-rm -f platform.tfplan && terraform plan -out=platform.tfplan -no-color | grep -E '^Plan:'   # 68 to add on an empty stack
+rm -f platform.tfplan && terraform plan -out=platform.tfplan -no-color | grep -E '^Plan:'   # 82 to add on an empty stack
 date +%T; START=$(date +%s)
 terraform apply platform.tfplan 2>&1 | tee ~/session-apply.log | grep -E 'Creation complete after [0-9]+m|Apply complete|Error'
 echo "apply took $(( $(date +%s) - START ))s"
@@ -64,6 +64,17 @@ aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$MTASK"
 aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$MTASK" --query 'tasks[0].containers[0].exitCode'   # 0
 aws logs tail /ecs/shipsafe/migrate --since 10m --format short
 ```
+
+## Alarms and the dashboard (M6)
+
+The platform creates 10 alarms (`shipsafe-*`) and the `shipsafe` dashboard; they are destroyed with it. Alarm and recovery (OK) emails go to the `shipsafe-alerts` topic in `infra/bootstrap`.
+
+```bash
+aws cloudwatch describe-alarms --alarm-name-prefix shipsafe- --query 'MetricAlarms[].[AlarmName,StateValue]' --output text
+echo "https://eu-west-2.console.aws.amazon.com/cloudwatch/home?region=eu-west-2#dashboards/dashboard/shipsafe"
+```
+
+New alarms start in `INSUFFICIENT_DATA` and move to `OK` as metrics arrive. An `ALARM` email during apply (before the tasks are healthy) is a finding to record, not a reason to stop. After every pipeline deploy, `deploy-verify` waits 4 minutes and fails if any alarm is in `ALARM`.
 
 ## Deploying during a session (M5C)
 
@@ -114,7 +125,7 @@ Summarise with `wc -l < ~/traffic.log`, `grep -cE ' 200$' ~/traffic.log` and `gr
 
 ```bash
 cd ~/shipsafe/infra/platform
-terraform plan -destroy -out=destroy.tfplan -no-color | grep -E '^Plan:'    # 68 to destroy
+terraform plan -destroy -out=destroy.tfplan -no-color | grep -E '^Plan:'    # 82 to destroy
 date +%T; START=$(date +%s)
 terraform apply destroy.tfplan 2>&1 | tee ~/session-destroy.log | grep -E 'Destruction complete after [0-9]+m|Apply complete|Error'
 echo "destroy took $(( $(date +%s) - START ))s"
@@ -122,7 +133,7 @@ terraform state list | wc -l                                                # 0
 cd ../..
 ```
 
-A saved destroy plan reports `Apply complete! ... 68 destroyed`, not `Destroy complete`.
+A saved destroy plan reports `Apply complete! ... 82 destroyed`, not `Destroy complete`.
 
 ### Deregister the revisions the deploy job registered
 
@@ -136,7 +147,7 @@ for f in shipsafe-api shipsafe-worker shipsafe-migrate; do
 done
 ```
 
-### Leftover checks: all 13 must print `[]` (SQS may print `null`)
+### Leftover checks: all 15 must print `[]` (SQS may print `null`)
 
 ```bash
 aws ec2 describe-vpcs --filters Name=tag:Project,Values=shipsafe --query 'Vpcs[].VpcId'
@@ -152,6 +163,8 @@ aws sqs list-queues --queue-name-prefix shipsafe --query 'QueueUrls'
 aws secretsmanager list-secrets --include-planned-deletion --query 'SecretList[?starts_with(Name, `rds!db`)].Name'
 aws ecs list-task-definitions --family-prefix shipsafe --status ACTIVE --query 'taskDefinitionArns'
 aws ssm get-parameters-by-path --path /shipsafe/platform --query 'Parameters[].Name'
+aws cloudwatch describe-alarms --alarm-name-prefix shipsafe- --query 'MetricAlarms[].AlarmName'
+aws cloudwatch list-dashboards --dashboard-name-prefix shipsafe --query 'DashboardEntries[].DashboardName'
 ```
 
 The session is not over until they do. (In M4C, RDS deleted its managed master secret immediately with the instance.)
