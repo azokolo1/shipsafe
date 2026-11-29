@@ -438,3 +438,49 @@ jobs:
 
       - name: Migrate, roll out, verify, smoke test
         run: bash .github/scripts/deploy.sh
+
+  # After a successful rollout, give the alarms (ADR-0007) a few minutes to evaluate the new
+  # revision, then fail if any ShipSafe alarm is in ALARM. Read-only plan role: the deploy
+  # role needs no CloudWatch access.
+  deploy-verify:
+    name: deploy / alarms quiet after rollout?
+    needs: [release, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # OIDC: the read-only plan role
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+      SETTLE_SECONDS: "240"
+    steps:
+      - name: Assume the plan role (read-only)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-session-name: gha-deploy-verify-${{ github.run_id }}
+          aws-region: eu-west-2
+          mask-aws-account-id: false
+
+      - name: No ShipSafe alarm in ALARM after the settle period
+        run: |
+          echo "waiting ${SETTLE_SECONDS}s for alarms to evaluate ${TAG}"
+          sleep "$SETTLE_SECONDS"
+          aws cloudwatch describe-alarms --alarm-name-prefix shipsafe- \
+            --query 'MetricAlarms[].[AlarmName,StateValue]' --output text | sort | tee alarms.txt
+          # An empty list would "pass" by accident: the platform must have its 10 alarms
+          count=$(grep -c . alarms.txt || true)
+          [ "$count" -ge 10 ] || { echo "::error::expected 10 ShipSafe alarms, found $count"; exit 1; }
+          firing=$(awk '$2 == "ALARM" {print $1}' alarms.txt)
+          {
+            echo "### Alarms after deploying \`${TAG}\`"
+            echo ""
+            echo '```'
+            cat alarms.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$firing" ]; then
+            echo "::error::alarms firing after the rollout: $(echo "$firing" | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "no ShipSafe alarm in ALARM"
