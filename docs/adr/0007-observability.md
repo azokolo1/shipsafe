@@ -79,3 +79,9 @@ FastAPI ships OpenTelemetry hooks, but ShipSafe configures no trace exporter. Me
 - **Custom metrics: 2** (`ShipSafe/DbPoolFailed`, `ShipSafe/DbUnavailable`), from log metric filters on the JSON events the app already writes. Inside the free tier.
 - **Post-deploy alarm check** (`deploy-verify`) uses the read-only plan role, after a 4-minute settle period, and also fails if fewer than 10 ShipSafe alarms exist: an empty list must not count as "quiet".
 - Platform resources: 68 → 82 (3 metric filters, 10 alarms, 1 dashboard). Leftover checks: 13 → 15.
+
+## Addendum (after M6C, 2026-11-29)
+
+- **Recovery emails only for real recoveries.** `ok_actions` on an alarm also fire on its first evaluation (INSUFFICIENT_DATA → OK): M6C's apply sent 10 such emails. The alarms now have `alarm_actions` only, and an EventBridge rule in `infra/bootstrap` (`shipsafe-alarm-recovered`) emails ALARM → OK transitions for any `shipsafe-*` alarm. The topic policy lets only that rule publish on EventBridge's behalf (`aws:SourceArn`).
+- **The slow first database connection is repeatable.** M4D: one 5 s connect timeout on a new task. M6C: two in a row, then success; the request returned 202 after 14.9 s, 0.15 s inside the pool's 15 s limit. Cause not established. The connect timeout is now 10 s and the pool wait 25 s, and every connection attempt and IAM token is logged with its duration (`db_connect`, `db_iam_token`), so the next session measures the real time instead of seeing timeouts.
+- **The deploy smoke test** allowed 10 s for `POST /jobs`, less than the API's own database wait, and failed a request that succeeded. It now allows 40 s and retries once.

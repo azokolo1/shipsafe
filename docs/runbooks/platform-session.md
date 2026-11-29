@@ -123,6 +123,8 @@ Summarise with `wc -l < ~/traffic.log`, `grep -cE ' 200$' ~/traffic.log` and `gr
 
 ## Down
 
+**Run the destroy in one terminal and keep it open until `Apply complete!`.** In M6C a terminal closed mid-destroy left the state lock held, an orphaned provider process and a half-destroyed stack (see "Recovering an interrupted destroy" below).
+
 ```bash
 cd ~/shipsafe/infra/platform
 terraform plan -destroy -out=destroy.tfplan -no-color | grep -E '^Plan:'    # 82 to destroy
@@ -146,6 +148,21 @@ for f in shipsafe-api shipsafe-worker shipsafe-migrate; do
   done
 done
 ```
+
+### Recovering an interrupted destroy
+
+`Error acquiring the state lock` straight after a destroy was interrupted. **Never force-unlock while another Terraform run might still be working.** Check, in this order:
+
+```bash
+ps -eo pid,ppid,etime,args | grep -E '[t]erraform'       # any terraform or provider process?
+aws s3 ls s3://shipsafe-tfstate-699281550756-eu-west-2/platform/   # is terraform.tfstate.tflock there?
+aws s3api head-object --bucket shipsafe-tfstate-699281550756-eu-west-2 --key platform/terraform.tfstate --query LastModified --output text
+sleep 30
+aws s3api head-object --bucket shipsafe-tfstate-699281550756-eu-west-2 --key platform/terraform.tfstate --query LastModified --output text
+```
+
+- A `terraform` process, or a state that changes during the 30 s: a run is still going. Find its terminal and let it finish.
+- Only a provider process whose parent is `/init` (orphaned), and a state that doesn't change: the run is dead. `kill` the provider process, then `terraform force-unlock -force` with the lock ID from the error, then plan and apply the destroy again. The new plan refreshes against AWS first, so resources the interrupted run already deleted drop out of it: it must show `0 to add, 0 to change`.
 
 ### Leftover checks: all 15 must print `[]` (SQS may print `null`)
 
