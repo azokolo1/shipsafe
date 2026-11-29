@@ -10,6 +10,7 @@ Purpose: prove what M6C left open: `deploy-verify`, recovery-only OK emails, a m
 | Pipeline deploy, end to end | ✅ `eadf127`: migration, rollout, worker IN_PROGRESS ×3 then COMPLETED, `/version` 10/10, smoke job done: **the first fully green deploy job** |
 | **`deploy-verify`** | ✅ waited 240 s; all 10 alarms `OK`; `no ShipSafe alarm in ALARM` |
 | **503 with `Retry-After`, live** | ✅ 109 × 202, **2 × 503 with `retry-after=5`**, no 500s |
+| **No emails during the apply** | ✅ 0 emails between apply start (02:23) and the deliberate ALARM at 02:53; M6C sent 10 |
 | **Recovery email from the EventBridge rule** | ✅ ALARM email 02:53:33, "RECOVERED" email 02:59:33 |
 | First database connection | ✅ measured: 1 of 6 took 5.8 s; IAM token under 1 ms every time |
 | Traffic during the deploy | ⚠️ 1,669 of 1,670 requests returned 200; one got no response (below) |

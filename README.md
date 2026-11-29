@@ -137,7 +137,7 @@ The checks done by hand in earlier milestones (a `curl` loop counting 200s, grep
 
 ### What went wrong, and what changed
 
-1. **Alert noise:** 10 OK emails at every apply. The alarms now have no OK action, and recoveries come from the ALARM → OK EventBridge rule, proven live by its "RECOVERED" email.
+1. **Alert noise:** 10 OK emails at every apply. The alarms now have no OK action, and recoveries come from the ALARM → OK EventBridge rule, proven live by its "RECOVERED" email; the next apply sent no emails at all.
 2. **The smoke test timed out before the API did.** It allowed 10 s; the API waits up to 15 s for a database connection. It now allows 40 s and retries once.
 3. **An intermittent slow first database connection** (5.8 s measured, 2 consecutive timeouts in another session). IAM token generation takes under 1 ms, so the delay is in the connection itself. Root cause not established; a 10 s connect limit, a 25 s pool wait and per-attempt timing logs contain it. Diagnosis continues in M10.
 4. **A terminal closed mid-destroy** left the state lock held and an orphaned provider process. Recovered by proving nothing was still running (no process, lock file present, state unchanged for 30 s) before force-unlocking; the runbook now has the procedure.
