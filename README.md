@@ -14,7 +14,8 @@ A production-style AWS ECS Fargate delivery platform: secure CI/CD with GitHub O
 - [x] M3: Network, edge and ECS
 - [x] M4: Asynchronous jobs and an ephemeral data tier
 - [x] M5: Continuous delivery (two live checks carried into the next session; see below)
-- [ ] M6: Observability and SLOs
+- [x] M6: Observability and SLOs
+- [ ] M7 onwards
 
 ## M2: Application, container and CI gates
 
@@ -112,3 +113,31 @@ flowchart LR
 1. **The first pipeline deploy was marked failed although it succeeded.** The script checked the worker's rollout state once, immediately after ECS reported the service stable, and saw `IN_PROGRESS`; it became `COMPLETED` shortly after. **Fix:** wait up to 300 s for a verdict, failing at once on `FAILED` or a rollback. Tested against stubbed responses; the next live deploy confirms it.
 2. **Probes that proved nothing.** `run-task` refusal probes failed with `TaskDefinition not found` while the platform was down, before any IAM decision. They now run only while the platform is up, where they showed real refusals.
 3. **Not done yet:** the live check that a database restart produces `503` rather than `500` (M4D) ran out of session time. It's first on the list for the next session.
+
+## Milestone 6: observability
+
+The checks done by hand in earlier milestones (a `curl` loop counting 200s, grepping logs, reading queue depth) are now alarms, a dashboard and an SLO, and a failure reaches a person by email. Design: [ADR-0007](docs/adr/0007-observability.md); evidence: [M6](docs/evidence/m6/).
+
+### Design
+
+- **Ephemeral alarms, persistent alert route.** 10 alarms, 3 log metric filters and a dashboard live in `infra/platform` and are destroyed with it; the SNS topic, email subscription, Cost Anomaly Detection and an EventBridge rule live in `infra/bootstrap`.
+- **Alarms:** ALB 5xx, p95 latency, healthy targets, DLQ not empty, oldest job age, `db_pool_failed` and `db_unavailable` (from the app's JSON logs), RDS CPU and storage, and an **availability SLO fast-burn alarm** (99.5% target; fires at a 7.2% error rate over 5 minutes, about 14× the sustainable burn).
+- **Emails that mean something.** ALARM emails come straight from CloudWatch. Recovery emails come from an EventBridge rule that matches only ALARM → OK, because CloudWatch's own OK action also fires when a new alarm first gets data, which sent 10 pointless emails per apply.
+- **The pipeline checks the alarms.** After a rollout, `deploy-verify` (read-only role) waits 4 minutes and fails if any of the 10 alarms is in ALARM, or if they don't all exist.
+- **Cost:** effectively nothing. Everything persistent is free; the ephemeral parts exist for about an hour per session.
+
+### What the live sessions showed (2026-11-29)
+
+| Measured | Result |
+|---|---|
+| Poison message | DLQ alarm email 2.5 minutes after the first datapoint; recovery email after the queue was emptied |
+| Database restart | **503 rather than 500** in both sessions (2 of 115 and 2 of 111 requests), with **`Retry-After: 5`** captured live in the second; ALARM email, then the rule's "RECOVERED" email six minutes later |
+| Pipeline deploy | first fully green run: migration, rollout, smoke test, then `deploy-verify` with all 10 alarms OK |
+| Rollouts under traffic | 4,235 of 4,235 and 1,669 of 1,670 requests returned 200 (the one failure was before the rollout began; cause unknown) |
+
+### What went wrong, and what changed
+
+1. **Alert noise:** 10 OK emails at every apply. The alarms now have no OK action, and recoveries come from the ALARM → OK EventBridge rule, proven live by its "RECOVERED" email.
+2. **The smoke test timed out before the API did.** It allowed 10 s; the API waits up to 15 s for a database connection. It now allows 40 s and retries once.
+3. **An intermittent slow first database connection** (5.8 s measured, 2 consecutive timeouts in another session). IAM token generation takes under 1 ms, so the delay is in the connection itself. Root cause not established; a 10 s connect limit, a 25 s pool wait and per-attempt timing logs contain it. Diagnosis continues in M10.
+4. **A terminal closed mid-destroy** left the state lock held and an orphaned provider process. Recovered by proving nothing was still running (no process, lock file present, state unchanged for 30 s) before force-unlocking; the runbook now has the procedure.
