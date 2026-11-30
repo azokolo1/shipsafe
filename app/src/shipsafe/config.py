@@ -24,6 +24,16 @@ class Settings:
     db_sslmode: str = "verify-full"
     db_sslrootcert: str | None = None
     aws_region: str = "eu-west-2"
+    # Fault injection (ADR-0008), for proving canary rollback: the share of POST /jobs
+    # requests answered with HTTP 500 while the task stays healthy. 0 = off (the default).
+    # Set only in a task definition registered by hand for a test, never in Terraform.
+    fault_jobs_5xx_rate: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.fault_jobs_5xx_rate <= 1.0:
+            raise ValueError(
+                f"FAULT_JOBS_5XX_RATE must be between 0 and 1, got {self.fault_jobs_5xx_rate}"
+            )
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -43,4 +53,5 @@ class Settings:
             db_sslmode=os.getenv("DB_SSLMODE", "verify-full"),
             db_sslrootcert=os.getenv("DB_SSLROOTCERT"),
             aws_region=os.getenv("AWS_REGION", "eu-west-2"),
+            fault_jobs_5xx_rate=float(os.getenv("FAULT_JOBS_5XX_RATE", "0")),
         )
