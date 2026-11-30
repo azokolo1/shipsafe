@@ -67,15 +67,32 @@ resource "aws_ecs_service" "api" {
   desired_count   = var.desired_count
   launch_type     = "FARGATE"
 
-  # Rolling deploy: start new tasks before stopping old ones, and roll back
-  # automatically if the new ones never become healthy.
+  # Canary deploy (ADR-0008): the new version gets a share of traffic for a bake period,
+  # then all of it, then a final bake before the old version stops. A rollback alarm in
+  # ALARM at any point sends traffic back; tasks that never start trip the circuit breaker.
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
   health_check_grace_period_seconds  = 30
 
+  deployment_configuration {
+    strategy             = "CANARY"
+    bake_time_in_minutes = var.canary_final_bake_minutes
+
+    canary_configuration {
+      canary_percent              = var.canary_percent
+      canary_bake_time_in_minutes = var.canary_bake_minutes
+    }
+  }
+
   deployment_circuit_breaker {
     enable   = true
     rollback = true
+  }
+
+  alarms {
+    enable      = true
+    rollback    = true
+    alarm_names = [for a in aws_cloudwatch_metric_alarm.canary : a.alarm_name]
   }
 
   network_configuration {
@@ -88,6 +105,12 @@ resource "aws_ecs_service" "api" {
     target_group_arn = aws_lb_target_group.api.arn
     container_name   = "api"
     container_port   = var.container_port
+
+    advanced_configuration {
+      alternate_target_group_arn = aws_lb_target_group.api_alt.arn
+      production_listener_rule   = aws_lb_listener_rule.api.arn
+      role_arn                   = aws_iam_role.ecs_infrastructure_lb.arn
+    }
   }
 
   availability_zone_rebalancing = "ENABLED"
@@ -95,12 +118,14 @@ resource "aws_ecs_service" "api" {
   propagate_tags                = "SERVICE"
   wait_for_steady_state         = true
 
-  # The target group must be attached to a listener before ECS can register tasks.
-  depends_on = [aws_lb_listener.https]
+  # The target groups must be routed by the listener rule, and ECS must be able to assume
+  # its load-balancer role, before the service can register tasks.
+  depends_on = [aws_lb_listener_rule.api, aws_iam_role_policy_attachment.ecs_infrastructure_lb]
 
-  # After the first apply, the deploy job (ADR-0006) rolls new task-definition revisions.
-  # Terraform must not roll them back to the revision it last applied.
+  # After the first apply, the deploy job (ADR-0006) rolls new task-definition revisions,
+  # and each canary deploy swaps which target group is primary (ADR-0008). Terraform must
+  # not undo either.
   lifecycle {
-    ignore_changes = [task_definition]
+    ignore_changes = [task_definition, load_balancer]
   }
 }

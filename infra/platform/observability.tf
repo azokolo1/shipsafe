@@ -91,17 +91,46 @@ resource "aws_cloudwatch_metric_alarm" "alb_p95_latency" {
 
 resource "aws_cloudwatch_metric_alarm" "healthy_targets" {
   alarm_name          = "${local.name}-api-healthy-targets"
-  alarm_description   = "Fewer than ${var.desired_count} healthy API targets for 3 consecutive minutes."
-  namespace           = "AWS/ApplicationELB"
-  metric_name         = "HealthyHostCount"
-  dimensions          = local.target_group_dimensions
-  statistic           = "Minimum"
-  period              = 60
+  alarm_description   = "Fewer than ${var.desired_count} healthy API targets, across both target groups, for 3 consecutive minutes."
   evaluation_periods  = 3
   threshold           = var.desired_count
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
+
+  # Canary deploys (ADR-0008) move the API between two target groups, so the group that
+  # serves traffic changes with every deploy. Count healthy targets across both.
+  metric_query {
+    id          = "healthy"
+    label       = "Healthy API targets (both target groups)"
+    expression  = "FILL(primary, 0) + FILL(alternate, 0)"
+    return_data = true
+  }
+
+  metric_query {
+    id = "primary"
+    metric {
+      namespace   = "AWS/ApplicationELB"
+      metric_name = "HealthyHostCount"
+      dimensions  = local.target_group_dimensions
+      stat        = "Minimum"
+      period      = 60
+    }
+  }
+
+  metric_query {
+    id = "alternate"
+    metric {
+      namespace   = "AWS/ApplicationELB"
+      metric_name = "HealthyHostCount"
+      dimensions = {
+        LoadBalancer = aws_lb.main.arn_suffix
+        TargetGroup  = aws_lb_target_group.api_alt.arn_suffix
+      }
+      stat   = "Minimum"
+      period = 60
+    }
+  }
 }
 
 resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
@@ -301,9 +330,10 @@ resource "aws_cloudwatch_dashboard" "main" {
       {
         type = "metric", x = 16, y = 3, width = 8, height = 6
         properties = {
-          title = "Healthy API targets", region = var.region, view = "timeSeries", stat = "Minimum", period = 60
+          title = "Healthy API targets (primary, alternate)", region = var.region, view = "timeSeries", stat = "Minimum", period = 60
           metrics = [
             ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.lb],
+            [".", ".", ".", aws_lb_target_group.api_alt.arn_suffix, ".", "."],
           ]
         }
       },

@@ -468,9 +468,9 @@ jobs:
           sleep "$SETTLE_SECONDS"
           aws cloudwatch describe-alarms --alarm-name-prefix shipsafe- \
             --query 'MetricAlarms[].[AlarmName,StateValue]' --output text | sort | tee alarms.txt
-          # An empty list would "pass" by accident: the platform must have its 10 alarms
+          # An empty list would "pass" by accident: the platform must have its 14 alarms (M6: 10, M7: 4)
           count=$(grep -c . alarms.txt || true)
-          [ "$count" -ge 10 ] || { echo "::error::expected 10 ShipSafe alarms, found $count"; exit 1; }
+          [ "$count" -ge 14 ] || { echo "::error::expected 14 ShipSafe alarms, found $count"; exit 1; }
           firing=$(awk '$2 == "ALARM" {print $1}' alarms.txt)
           {
             echo "### Alarms after deploying \`${TAG}\`"

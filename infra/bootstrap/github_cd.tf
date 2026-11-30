@@ -236,6 +236,21 @@ data "aws_iam_policy_document" "gha_deploy" {
     }
   }
 
+  # Canary deploys (ADR-0008): the API service names an ECS infrastructure role that shifts
+  # ALB traffic. Allowed in case UpdateService checks it; passable to ECS only.
+  statement {
+    sid       = "PassCanaryInfrastructureRoleToEcsOnly"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
+    resources = ["arn:aws:iam::${local.account_id}:role/shipsafe-ecs-infrastructure-lb"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["ecs.amazonaws.com"]
+    }
+  }
+
   statement {
     sid       = "ReadMigrationLogs"
     effect    = "Allow"
