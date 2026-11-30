@@ -1,6 +1,7 @@
 """HTTP API: health endpoints plus job submission."""
 
 import logging
+import random
 import time
 import uuid
 from typing import Any
@@ -36,9 +37,17 @@ def create_app(
     settings: Settings | None = None,
     queue: JobQueue | None = None,
     store: JobStore | None = None,
+    fault_rng: random.Random | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     configure_logging(settings.service_name, settings.version, settings.log_level)
+    # Chooses which requests an injected fault hits; not a security decision.
+    fault_rng = fault_rng or random.Random()  # noqa: S311
+    if settings.fault_jobs_5xx_rate > 0:
+        logger.warning(
+            "fault injection is ON: POST /jobs will fail on purpose",
+            extra={"event": "fault_injection_enabled", "rate": settings.fault_jobs_5xx_rate},
+        )
     # "is None", not "or": an empty InMemoryQueue has len() == 0, so it is falsy.
     job_queue = (
         queue if queue is not None else build_queue(settings.queue_backend, settings.queue_url)
@@ -116,6 +125,12 @@ def create_app(
 
     @app.post("/jobs", status_code=202, response_model=JobAccepted)
     def submit_job(job: JobRequest) -> JobAccepted:
+        # ADR-0008: a healthy task returning errors, to prove canary rollback. Checked before
+        # anything is written, so a faulted request leaves no job record and no message.
+        rate = settings.fault_jobs_5xx_rate
+        if rate > 0 and fault_rng.random() < rate:
+            logger.warning("injected fault", extra={"event": "fault_injected", "rate": rate})
+            raise HTTPException(status_code=500, detail="injected fault (FAULT_JOBS_5XX_RATE)")
         job_id = str(uuid.uuid4())
         # Record first, then enqueue: the database is the source of truth and the
         # message carries only the ID. If enqueueing fails, the record says so.

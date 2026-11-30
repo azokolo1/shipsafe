@@ -19,6 +19,7 @@ _EXTRA_FIELDS = (
     "migration",
     "count",
     "outcome",
+    "rate",
 )
 
 
