@@ -47,9 +47,16 @@ resource "aws_lb_listener" "https" {
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
   certificate_arn   = data.aws_acm_certificate.shipsafe.arn
 
+  # Production traffic is routed by the listener rule in canary.tf, whose weights ECS
+  # shifts during a canary deploy (ADR-0008). Anything it doesn't match gets a 404.
   default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.api.arn
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "application/json"
+      message_body = "{\"detail\":\"not found\"}"
+      status_code  = "404"
+    }
   }
 }
 

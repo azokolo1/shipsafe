@@ -65,3 +65,13 @@ Proving alarm-based rollback needs a version that is **healthy but wrong**, whic
 | M7C | pre-traffic test: test listener and Lambda hook |
 | M7D | live session: a good canary under traffic; a faulty canary rolled back by its alarms |
 | M7E | close-out |
+
+## Addendum (M7B implementation)
+
+- **Routing:** the HTTPS listener's default action is now a 404; all production traffic goes through a listener rule (`/*`, priority 100) that forwards to both target groups with weights. ECS changes the weights; Terraform ignores changes to the rule's action.
+- **ECS infrastructure role** (`shipsafe-ecs-infrastructure-lb`): trust policy as documented by AWS (`ecs.amazonaws.com`), permissions from the AWS-managed `AmazonECSInfrastructureRolePolicyForLoadBalancers`. The deploy role may pass it to ECS only.
+- **Terraform ignores `load_balancer` on the API service** as well as `task_definition`: each canary deploy swaps which target group is primary.
+- **Healthy-targets alarm** now sums both target groups. After a canary deploy the old group is empty, and the M6 alarm (one group only) would have fired after every deploy.
+- **Rollback alarms:** 5xx (3 or more in a minute) and p95 latency (over 1 s for 2 minutes) for each target group: 4 alarms, also emailed.
+- **`deploy.sh`:** new revisions come from the service's running revision with `FAULT_*` variables removed; no `services-stable` waiter (a canary outlasts its 10-minute limit); polls for ECS's verdict with deadlines of 25 minutes (API) and 10 minutes (worker).
+- Platform resources: 82 → 90. Leftover checks: 15 → 16 (target groups).

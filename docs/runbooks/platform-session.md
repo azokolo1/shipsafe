@@ -42,7 +42,7 @@ Allow 60-90 minutes, including the destroy. Do not start a session you cannot fi
 
 ```bash
 cd ~/shipsafe/infra/platform
-rm -f platform.tfplan && terraform plan -out=platform.tfplan -no-color | grep -E '^Plan:'   # 82 to add on an empty stack
+rm -f platform.tfplan && terraform plan -out=platform.tfplan -no-color | grep -E '^Plan:'   # 90 to add on an empty stack
 date +%T; START=$(date +%s)
 terraform apply platform.tfplan 2>&1 | tee ~/session-apply.log | grep -E 'Creation complete after [0-9]+m|Apply complete|Error'
 echo "apply took $(( $(date +%s) - START ))s"
@@ -75,6 +75,18 @@ echo "https://eu-west-2.console.aws.amazon.com/cloudwatch/home?region=eu-west-2#
 ```
 
 New alarms start in `INSUFFICIENT_DATA` and move to `OK` as metrics arrive. An `ALARM` email during apply (before the tasks are healthy) is a finding to record, not a reason to stop. After every pipeline deploy, `deploy-verify` waits 4 minutes and fails if any alarm is in `ALARM`.
+
+## Canary deploys (M7)
+
+The API deploys as a canary (ADR-0008): the new version gets 10% of traffic for 5 minutes, then 100%, then a 5-minute bake before the old tasks stop, so a pipeline deploy takes about 15 minutes. Watch the traffic split and the deployment:
+
+```bash
+RULE=$(aws elbv2 describe-rules --listener-arn "$(aws elbv2 describe-listeners --load-balancer-arn "$(aws elbv2 describe-load-balancers --names shipsafe --query 'LoadBalancers[0].LoadBalancerArn' --output text)" --query 'Listeners[?Port==`443`].ListenerArn' --output text)" --query 'Rules[?Priority==`100`].RuleArn' --output text)
+aws elbv2 describe-rules --rule-arns "$RULE" --query 'Rules[0].Actions[0].ForwardConfig.TargetGroups[].[TargetGroupArn,Weight]' --output text | sed 's#.*targetgroup/##'
+aws ecs describe-services --cluster shipsafe --services shipsafe-api --query 'services[0].deployments[].[status,taskDefinition,rolloutState]' --output text | sed 's#arn.*task-definition/##'
+```
+
+A rollback alarm (`shipsafe-api-primary-5xx`, `-alternate-5xx`, `-primary-p95`, `-alternate-p95`) in ALARM during the canary or the bake sends traffic back to the old version.
 
 ## Deploying during a session (M5C)
 
@@ -127,7 +139,7 @@ Summarise with `wc -l < ~/traffic.log`, `grep -cE ' 200$' ~/traffic.log` and `gr
 
 ```bash
 cd ~/shipsafe/infra/platform
-terraform plan -destroy -out=destroy.tfplan -no-color | grep -E '^Plan:'    # 82 to destroy
+terraform plan -destroy -out=destroy.tfplan -no-color | grep -E '^Plan:'    # 90 to destroy
 date +%T; START=$(date +%s)
 terraform apply destroy.tfplan 2>&1 | tee ~/session-destroy.log | grep -E 'Destruction complete after [0-9]+m|Apply complete|Error'
 echo "destroy took $(( $(date +%s) - START ))s"
@@ -135,7 +147,7 @@ terraform state list | wc -l                                                # 0
 cd ../..
 ```
 
-A saved destroy plan reports `Apply complete! ... 82 destroyed`, not `Destroy complete`.
+A saved destroy plan reports `Apply complete! ... 90 destroyed`, not `Destroy complete`.
 
 ### Deregister the revisions the deploy job registered
 
@@ -164,7 +176,7 @@ aws s3api head-object --bucket shipsafe-tfstate-699281550756-eu-west-2 --key pla
 - A `terraform` process, or a state that changes during the 30 s: a run is still going. Find its terminal and let it finish.
 - Only a provider process whose parent is `/init` (orphaned), and a state that doesn't change: the run is dead. `kill` the provider process, then `terraform force-unlock -force` with the lock ID from the error, then plan and apply the destroy again. The new plan refreshes against AWS first, so resources the interrupted run already deleted drop out of it: it must show `0 to add, 0 to change`.
 
-### Leftover checks: all 15 must print `[]` (SQS may print `null`)
+### Leftover checks: all 16 must print `[]` (SQS may print `null`)
 
 ```bash
 aws ec2 describe-vpcs --filters Name=tag:Project,Values=shipsafe --query 'Vpcs[].VpcId'
@@ -182,6 +194,7 @@ aws ecs list-task-definitions --family-prefix shipsafe --status ACTIVE --query '
 aws ssm get-parameters-by-path --path /shipsafe/platform --query 'Parameters[].Name'
 aws cloudwatch describe-alarms --alarm-name-prefix shipsafe- --query 'MetricAlarms[].AlarmName'
 aws cloudwatch list-dashboards --dashboard-name-prefix shipsafe --query 'DashboardEntries[].DashboardName'
+aws elbv2 describe-target-groups --query 'TargetGroups[?starts_with(TargetGroupName, `shipsafe`)].TargetGroupName'
 ```
 
 The session is not over until they do. (In M4C, RDS deleted its managed master secret immediately with the instance.)

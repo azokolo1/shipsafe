@@ -81,3 +81,21 @@ variable "worker_desired_count" {
   type        = number
   default     = 1
 }
+
+variable "canary_percent" {
+  description = "Share of API traffic (%) the new version gets during the canary phase (ADR-0008)."
+  type        = number
+  default     = 10
+}
+
+variable "canary_bake_minutes" {
+  description = "Minutes the canary runs at canary_percent before all traffic shifts."
+  type        = number
+  default     = 5
+}
+
+variable "canary_final_bake_minutes" {
+  description = "Minutes after the full shift before the old version's tasks stop (rollback still possible)."
+  type        = number
+  default     = 5
+}
