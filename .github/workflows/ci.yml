@@ -90,8 +90,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           base="https://github.com/terraform-linters/tflint/releases/download/${TFLINT_VERSION}"
-          curl -fsSLO "$base/tflint_linux_amd64.zip"
-          curl -fsSLO "$base/checksums.txt"
+          curl -fsSLO --retry 3 --retry-all-errors --connect-timeout 10 "$base/tflint_linux_amd64.zip"
+          curl -fsSLO --retry 3 --retry-all-errors --connect-timeout 10 "$base/checksums.txt"
           sha256sum --ignore-missing -c checksums.txt
           unzip -q tflint_linux_amd64.zip -d "$RUNNER_TEMP/bin"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
@@ -114,8 +114,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
-          curl -fsSLO "$base/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -fsSLO "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          curl -fsSLO --retry 3 --retry-all-errors --connect-timeout 10 "$base/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLO --retry 3 --retry-all-errors --connect-timeout 10 "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
           sha256sum --ignore-missing -c "gitleaks_${GITLEAKS_VERSION}_checksums.txt"
           mkdir -p bin && tar -xzf "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -C bin gitleaks
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
