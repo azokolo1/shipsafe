@@ -82,18 +82,19 @@ resource "aws_iam_role_policy_attachment" "ecs_infrastructure_lb" {
 }
 
 # Rollback alarms, per target group: with 10% of traffic on the canary, its errors are
-# diluted tenfold in load-balancer-wide totals (M6). Which group is the canary alternates
-# between deploys, so both are watched.
+# diluted tenfold in load-balancer-wide totals (M6). Which group serves production swaps
+# with every deploy (and ECS already moved it to api-alt when it created the service, M7D),
+# so both are watched, and each alarm is named after its target group, not a role.
 locals {
   canary_target_groups = {
-    primary   = aws_lb_target_group.api
-    alternate = aws_lb_target_group.api_alt
+    "api"     = aws_lb_target_group.api
+    "api-alt" = aws_lb_target_group.api_alt
   }
 
   canary_alarms = merge(
     { for k, tg in local.canary_target_groups : "${k}-5xx" => {
       target_group = tg
-      description  = "API 5xx from the ${k} target group (3 or more in a minute). Rolls back a canary deploy."
+      description  = "API 5xx from target group ${tg.name} (3 or more in a minute). Rolls back a canary deploy."
       metric       = "HTTPCode_Target_5XX_Count"
       statistic    = "Sum"
       extended     = null
@@ -103,7 +104,7 @@ locals {
     } },
     { for k, tg in local.canary_target_groups : "${k}-p95" => {
       target_group = tg
-      description  = "API p95 response time from the ${k} target group above 1 s for 2 minutes. Rolls back a canary deploy."
+      description  = "API p95 response time from target group ${tg.name} above 1 s for 2 minutes. Rolls back a canary deploy."
       metric       = "TargetResponseTime"
       statistic    = null
       extended     = "p95"
@@ -117,7 +118,7 @@ locals {
 resource "aws_cloudwatch_metric_alarm" "canary" {
   for_each = local.canary_alarms
 
-  alarm_name          = "${local.name}-api-${each.key}"
+  alarm_name          = "${local.name}-tg-${each.key}"
   alarm_description   = each.value.description
   namespace           = "AWS/ApplicationELB"
   metric_name         = each.value.metric

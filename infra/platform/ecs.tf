@@ -123,8 +123,8 @@ resource "aws_ecs_service" "api" {
   depends_on = [aws_lb_listener_rule.api, aws_iam_role_policy_attachment.ecs_infrastructure_lb]
 
   # After the first apply, the deploy job (ADR-0006) rolls new task-definition revisions,
-  # and each canary deploy swaps which target group is primary (ADR-0008). Terraform must
-  # not undo either.
+  # and each canary deploy swaps which target group serves production (ADR-0008).
+  # Terraform must not undo either.
   lifecycle {
     ignore_changes = [task_definition, load_balancer]
   }

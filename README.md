@@ -15,7 +15,8 @@ A production-style AWS ECS Fargate delivery platform: secure CI/CD with GitHub O
 - [x] M4: Asynchronous jobs and an ephemeral data tier
 - [x] M5: Continuous delivery (two live checks carried into the next session; see below)
 - [x] M6: Observability and SLOs
-- [ ] M7 onwards
+- [x] M7: Progressive delivery (canary with alarm-based rollback; the pre-traffic test hook is deferred)
+- [ ] M8 onwards
 
 ## M2: Application, container and CI gates
 
@@ -141,3 +142,29 @@ The checks done by hand in earlier milestones (a `curl` loop counting 200s, grep
 2. **The smoke test timed out before the API did.** It allowed 10 s; the API waits up to 15 s for a database connection. It now allows 40 s and retries once.
 3. **An intermittent slow first database connection** (5.8 s measured, 2 consecutive timeouts in another session). IAM token generation takes under 1 ms, so the delay is in the connection itself. Root cause not established; a 10 s connect limit, a 25 s pool wait and per-attempt timing logs contain it. Diagnosis continues in M10.
 4. **A terminal closed mid-destroy** left the state lock held and an orphaned provider process. Recovered by proving nothing was still running (no process, lock file present, state unchanged for 30 s) before force-unlocking; the runbook now has the procedure.
+
+## Milestone 7: progressive delivery
+
+The API no longer replaces all its tasks at once. A new version gets 10% of real traffic for 5 minutes, then all of it, then a 5-minute bake; if its errors cross a threshold at any point, ECS sends traffic back to the old version on its own. Design: [ADR-0008](docs/adr/0008-progressive-delivery.md); evidence: [M7](docs/evidence/m7/).
+
+### Design
+
+- **Native ECS canary deployments** (`strategy = "CANARY"`): two target groups and a production listener rule whose weights ECS shifts, using an ECS infrastructure role with the AWS-managed load-balancer policy. Terraform ignores the weights and the service's load-balancer block, which ECS changes on every deploy. The worker, which serves no traffic, stays a rolling deploy.
+- **Rollback alarms per target group.** At 10% of traffic a canary's errors are diluted tenfold in load-balancer totals, so each target group has its own 5xx and p95 alarm, and ECS rolls back if any is in ALARM during the canary or the bake. The circuit breaker still handles tasks that never start.
+- **A deliberate fault, off by default.** `FAULT_JOBS_5XX_RATE` makes a share of `POST /jobs` requests fail. It is never set in Terraform or the pipeline, only in a revision registered by hand for a test.
+- **The pipeline cannot inherit a test revision.** `deploy.sh` builds each new revision from the one the service is running (after a rollback, the good one, not the family's latest) and strips any `FAULT_*` variable. It polls for ECS's verdict instead of a waiter that gives up after 10 minutes.
+
+### What the live session showed (2026-12-01)
+
+| Measured | Result |
+|---|---|
+| Faulty canary (`FAULT_JOBS_5XX_RATE=0.5`) | ECS recorded `ROLLBACK_SUCCESSFUL`, "rolled back because of one or more active alarms", 13 s after the canary target group's 5xx alarm fired. 24 of 399 `POST` requests failed in a 3m44s window; no `GET` failed |
+| Good canary through the pipeline | 10% → 100% → bake → `COMPLETED` in 782 s; **2,352 of 2,352 `GET` and 2,270 of 2,270 `POST` requests succeeded**; `deploy-verify` 14 of 14 alarms OK |
+| Inheritance guard | with the faulty revision as the family's latest, the pipeline built `shipsafe-api:15 (from shipsafe-api:13)`, with no `FAULT_*` variable |
+
+### What went wrong, and what changed
+
+1. **ECS moved production to the alternate target group when it created the service**, so the alarms named "primary" and "alternate" pointed the wrong way round. Alarming on both groups is what caught the fault; the alarms are now named after their target groups.
+2. **Detection dominates the exposure window:** about 3m24s from the first error to the alarm (per-minute ALB metrics), 13 s from the alarm to the rollback. A pre-traffic test (deferred) is the way to catch a failure before any user sees it.
+3. **The session's watch script matched no listener rule:** `Priority` is a string in the ELB API, and the query compared it with a number, so the traffic split during the fault test went unrecorded. Fixed in the runbook.
+4. **A release failed on a transient download error** (HTTP 618 fetching the pinned Trivy binary). Diagnosed from the failed job's log, fixed by re-running only that job, then hardened: tool downloads now retry, and their checksums are still verified.

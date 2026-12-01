@@ -6,6 +6,8 @@
 
 **Measured timings (M4C and M4D, 2026-11-28):** apply 7m09s / 7m14s on an empty stack, of which RDS creation 6m19s / 6m22s; migration task about 20 s; destroy 4m39s in M4D (RDS 1m53s, ECS API service 2m38s, connection draining).
 
+**Measured in M7D (2026-12-01, 90 resources):** apply 443 s (RDS 6m21s); a canary pipeline deploy 782 s from `update-service` to `COMPLETED`, then `deploy-verify` 4m15s; destroy 276 s (API service 2m34s). A session with one canary deploy runs past an hour: plan for two started hours (about $0.34).
+
 **Time box:** note the time when apply starts. At 50 minutes, start **Down** unless you will finish within 10 minutes.
 
 ## Before you start
@@ -67,7 +69,7 @@ aws logs tail /ecs/shipsafe/migrate --since 10m --format short
 
 ## Alarms and the dashboard (M6)
 
-The platform creates 10 alarms (`shipsafe-*`) and the `shipsafe` dashboard; they are destroyed with it. Alarm and recovery (OK) emails go to the `shipsafe-alerts` topic in `infra/bootstrap`.
+The platform creates 14 alarms (`shipsafe-*`: 10 from M6, 4 canary rollback alarms from M7) and the `shipsafe` dashboard; they are destroyed with it. Alarm and recovery (OK) emails go to the `shipsafe-alerts` topic in `infra/bootstrap`.
 
 ```bash
 aws cloudwatch describe-alarms --alarm-name-prefix shipsafe- --query 'MetricAlarms[].[AlarmName,StateValue]' --output text
@@ -78,15 +80,36 @@ New alarms start in `INSUFFICIENT_DATA` and move to `OK` as metrics arrive. An `
 
 ## Canary deploys (M7)
 
-The API deploys as a canary (ADR-0008): the new version gets 10% of traffic for 5 minutes, then 100%, then a 5-minute bake before the old tasks stop, so a pipeline deploy takes about 15 minutes. Watch the traffic split and the deployment:
+The API deploys as a canary (ADR-0008): the new version gets 10% of traffic for 5 minutes, then 100%, then a 5-minute bake before the old tasks stop. Measured in M7D: 782 s from `update-service` to `COMPLETED`. The worker stays a rolling deploy.
+
+- **Which target group serves production changes with every deploy.** ECS also moved it when it created the service: at the start of the M7D session production was on `shipsafe-api-alt`, with weights `shipsafe-api 0 / shipsafe-api-alt 100`. Never assume `shipsafe-api` is live.
+- **Weights are relative.** ECS wrote the 10% canary as `100` and `900`, not `10` and `90`.
+- **Rollback alarms** are named after their target group: `shipsafe-tg-api-5xx`, `shipsafe-tg-api-alt-5xx`, `shipsafe-tg-api-p95`, `shipsafe-tg-api-alt-p95`. One in ALARM during the canary or the bake sends traffic back to the old version. Measured in M7D: about 3.5 minutes from the first 5xx to the alarm (ALB metric delivery and evaluation), then 13 s to the start of the rollback.
+- **Revision numbers carry on across sessions:** a family's numbering never restarts, so read the current revision from the service rather than assuming `:1`.
+- **Wait for every alarm to be OK before deploying again:** ECS checks the rollback alarms throughout a deploy, so an alarm left in ALARM by an earlier test rolls back a good release.
+
+Watch the weights, the deployments and any alarm every 15 s. `Priority` is a **string** in the ELB API: compare it with `` `"100"` ``, not `` `100` `` (M7D: the numeric comparison matched nothing).
 
 ```bash
-RULE=$(aws elbv2 describe-rules --listener-arn "$(aws elbv2 describe-listeners --load-balancer-arn "$(aws elbv2 describe-load-balancers --names shipsafe --query 'LoadBalancers[0].LoadBalancerArn' --output text)" --query 'Listeners[?Port==`443`].ListenerArn' --output text)" --query 'Rules[?Priority==`100`].RuleArn' --output text)
-aws elbv2 describe-rules --rule-arns "$RULE" --query 'Rules[0].Actions[0].ForwardConfig.TargetGroups[].[TargetGroupArn,Weight]' --output text | sed 's#.*targetgroup/##'
-aws ecs describe-services --cluster shipsafe --services shipsafe-api --query 'services[0].deployments[].[status,taskDefinition,rolloutState]' --output text | sed 's#arn.*task-definition/##'
+LB=$(aws elbv2 describe-load-balancers --names shipsafe --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+L=$(aws elbv2 describe-listeners --load-balancer-arn "$LB" --query 'Listeners[?Port==`443`].ListenerArn' --output text)
+RULE=$(aws elbv2 describe-rules --listener-arn "$L" --query 'Rules[?Priority==`"100"`].RuleArn' --output text)
+while :; do
+  w=$(aws elbv2 describe-rules --rule-arns "$RULE" --query 'Rules[0].Actions[0].ForwardConfig.TargetGroups[].[TargetGroupArn,Weight]' --output text | sed 's#.*targetgroup/##; s#/[0-9a-f]*\t# #' | tr '\n' ' ')
+  d=$(aws ecs describe-services --cluster shipsafe --services shipsafe-api --query 'services[0].deployments[].[status,taskDefinition,rolloutState,runningCount]' --output text | sed 's#arn.*task-definition/##' | tr '\n' ';')
+  a=$(aws cloudwatch describe-alarms --alarm-name-prefix shipsafe- --state-value ALARM --query 'MetricAlarms[].AlarmName' --output text)
+  echo "$(date +%T) | $w| $d | ALARM: ${a:-none}"
+  sleep 15
+done
 ```
 
-A rollback alarm (`shipsafe-api-primary-5xx`, `-alternate-5xx`, `-primary-p95`, `-alternate-p95`) in ALARM during the canary or the bake sends traffic back to the old version.
+ECS's own record of a deployment, including any rollback and the alarm that caused it:
+
+```bash
+SD=$(aws ecs list-service-deployments --cluster shipsafe --service shipsafe-api --query 'serviceDeployments[0].serviceDeploymentArn' --output text)
+aws ecs describe-service-deployments --service-deployment-arns "$SD" \
+  --query 'serviceDeployments[0].{status:status,stage:lifecycleStage,reason:statusReason,rollback:rollback,alarms:alarms,started:startedAt,finished:finishedAt}'
+```
 
 ## Deploying during a session (M5C)
 
