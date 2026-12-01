@@ -103,12 +103,12 @@ resource "aws_cloudwatch_metric_alarm" "healthy_targets" {
   metric_query {
     id          = "healthy"
     label       = "Healthy API targets (both target groups)"
-    expression  = "FILL(primary, 0) + FILL(alternate, 0)"
+    expression  = "FILL(tg_api, 0) + FILL(tg_api_alt, 0)"
     return_data = true
   }
 
   metric_query {
-    id = "primary"
+    id = "tg_api"
     metric {
       namespace   = "AWS/ApplicationELB"
       metric_name = "HealthyHostCount"
@@ -119,7 +119,7 @@ resource "aws_cloudwatch_metric_alarm" "healthy_targets" {
   }
 
   metric_query {
-    id = "alternate"
+    id = "tg_api_alt"
     metric {
       namespace   = "AWS/ApplicationELB"
       metric_name = "HealthyHostCount"
@@ -330,7 +330,7 @@ resource "aws_cloudwatch_dashboard" "main" {
       {
         type = "metric", x = 16, y = 3, width = 8, height = 6
         properties = {
-          title = "Healthy API targets (primary, alternate)", region = var.region, view = "timeSeries", stat = "Minimum", period = 60
+          title = "Healthy API targets (shipsafe-api, shipsafe-api-alt)", region = var.region, view = "timeSeries", stat = "Minimum", period = 60
           metrics = [
             ["AWS/ApplicationELB", "HealthyHostCount", "TargetGroup", local.tg, "LoadBalancer", local.lb],
             [".", ".", ".", aws_lb_target_group.api_alt.arn_suffix, ".", "."],

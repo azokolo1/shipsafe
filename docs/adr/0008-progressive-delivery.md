@@ -70,8 +70,19 @@ Proving alarm-based rollback needs a version that is **healthy but wrong**, whic
 
 - **Routing:** the HTTPS listener's default action is now a 404; all production traffic goes through a listener rule (`/*`, priority 100) that forwards to both target groups with weights. ECS changes the weights; Terraform ignores changes to the rule's action.
 - **ECS infrastructure role** (`shipsafe-ecs-infrastructure-lb`): trust policy as documented by AWS (`ecs.amazonaws.com`), permissions from the AWS-managed `AmazonECSInfrastructureRolePolicyForLoadBalancers`. The deploy role may pass it to ECS only.
-- **Terraform ignores `load_balancer` on the API service** as well as `task_definition`: each canary deploy swaps which target group is primary.
+- **Terraform ignores `load_balancer` on the API service** as well as `task_definition`: each canary deploy swaps which target group serves production.
 - **Healthy-targets alarm** now sums both target groups. After a canary deploy the old group is empty, and the M6 alarm (one group only) would have fired after every deploy.
 - **Rollback alarms:** 5xx (3 or more in a minute) and p95 latency (over 1 s for 2 minutes) for each target group: 4 alarms, also emailed.
 - **`deploy.sh`:** new revisions come from the service's running revision with `FAULT_*` variables removed; no `services-stable` waiter (a canary outlasts its 10-minute limit); polls for ECS's verdict with deadlines of 25 minutes (API) and 10 minutes (worker).
 - Platform resources: 82 → 90. Leftover checks: 15 → 16 (target groups).
+
+## Results (M7D, 2026-12-01) and changes (M7E)
+
+Evidence: [M7D session](../evidence/m7/7d-session.md).
+
+- **Alarm-based rollback works.** A hand-registered revision with `FAULT_JOBS_5XX_RATE=0.5` reached about 10% of traffic; ECS recorded `ROLLBACK_SUCCESSFUL` ("rolled back because of one or more active alarms"), triggered by the 5xx alarm of the canary's target group. 24 of 399 `POST /jobs` requests in the 3m44s exposure window failed; no `GET` failed.
+- **Detection, not reaction, dominates the exposure window.** About 3.5 minutes from the first 5xx to the alarm (ALB metric delivery and evaluation); 13 s from the alarm to the rollback.
+- **A good canary deploys with no errors:** 2,352 of 2,352 `GET` and 2,270 of 2,270 `POST` requests succeeded during a pipeline deploy (782 s, 10% for about 5 minutes, then 100%, then the bake).
+- **The inheritance guard works:** with the faulty revision as the family's latest, `deploy.sh` built `shipsafe-api:15 (from shipsafe-api:13)`, the running revision, with no `FAULT_*` variable.
+- **ECS moves production at service creation.** At the start of the session production was already on `api-alt`, so the canary went to `api`. Alarming on both target groups is what caught it. The alarms were named by role (`primary`, `alternate`), which proved misleading; M7E renames them after their target groups (`shipsafe-tg-api-*`, `shipsafe-tg-api-alt-*`).
+- **M7C (pre-traffic test hook) deferred:** the alarm path is proven; a test listener and Lambda hook would catch failures before any user traffic, at the cost of more moving parts. Revisit after M8.
